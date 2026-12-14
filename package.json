@@ -11,6 +11,7 @@
     "test:e2e": "node test/e2e.spec.js",
     "test:gas": "node test/gas_roundtrip.spec.js",
     "test:swap": "node test/swap_candidate.spec.js",
+    "test:tc": "node test/tc.spec.js",
     "build": "python build.py"
   },
   "keywords": [],

@@ -315,11 +315,62 @@
     var clearUnavailBtn = document.getElementById('btn-clear-unavail-matrix');
     if (clearUnavailBtn) {
       clearUnavailBtn.addEventListener('click', function () {
-        document.querySelectorAll('#unavail-matrix-table input[type="checkbox"]').forEach(function (cb) { cb.checked = false; });
+        if (editingTcDraft && typeof TC !== 'undefined') {
+          var nowIso = new Date().toISOString();
+          (editingTcDraft.unavailableSlots || []).slice().forEach(function (k) {
+            editingTcDraft = TC.setConstraint(editingTcDraft, k, null, 'free', { at: nowIso, by: '관리자' });
+          });
+          (editingTcDraft.pinnedSlots || []).slice().forEach(function (p) {
+            editingTcDraft = TC.setConstraint(editingTcDraft, p.day, p.period, 'free', { at: nowIso, by: '관리자' });
+          });
+          renderUnavailMatrixModalGrid();
+        } else {
+          document.querySelectorAll('#unavail-matrix-table input[type="checkbox"]').forEach(function (cb) { cb.checked = false; });
+        }
       });
     }
     var saveUnavailBtn = document.getElementById('btn-save-unavail-matrix');
     if (saveUnavailBtn) saveUnavailBtn.addEventListener('click', saveUnavailMatrixModal);
+
+    var tcPinClsSel = document.getElementById('tc-pin-class');
+    if (tcPinClsSel) {
+      tcPinClsSel.addEventListener('change', function () {
+        var customEl = document.getElementById('tc-pin-class-custom');
+        if (customEl) customEl.classList.toggle('hidden', tcPinClsSel.value !== '__CUSTOM__');
+      });
+    }
+    var tcDlJsonBtn = document.getElementById('btn-tc-dl-json');
+    if (tcDlJsonBtn) tcDlJsonBtn.addEventListener('click', handleDownloadTcJson);
+    var tcDlCsvBtn = document.getElementById('btn-tc-dl-csv');
+    if (tcDlCsvBtn) tcDlCsvBtn.addEventListener('click', handleDownloadTcCsv);
+    var tcUpBtn = document.getElementById('btn-tc-upload');
+    var tcUpInp = document.getElementById('input-tc-upload');
+    if (tcUpBtn && tcUpInp) {
+      tcUpBtn.addEventListener('click', function () { tcUpInp.click(); });
+      tcUpInp.addEventListener('change', handleUploadTcFiles);
+    }
+    var tcModeSel = document.getElementById('tc-merge-mode');
+    if (tcModeSel) {
+      tcModeSel.addEventListener('change', function () {
+        if (!state) return;
+        if (!state.settings) state.settings = {};
+        state.settings.constraintMergeMode = tcModeSel.value;
+        if (pendingTcMergeFiles.length) openTcMergePreviewModal();
+      });
+    }
+    var tcRbBtn = document.getElementById('btn-tc-rollback');
+    if (tcRbBtn) tcRbBtn.addEventListener('click', handleRollbackTcMerge);
+    var closeTcMergeBtn = document.getElementById('btn-close-tc-merge');
+    var cancelTcMergeBtn = document.getElementById('btn-cancel-tc-merge');
+    [closeTcMergeBtn, cancelTcMergeBtn].forEach(function (b) {
+      if (b) b.addEventListener('click', function () {
+        pendingTcMergeFiles = [];
+        var m = document.getElementById('tc-merge-modal');
+        if (m) m.classList.add('hidden');
+      });
+    });
+    var applyTcMergeBtn = document.getElementById('btn-apply-tc-merge');
+    if (applyTcMergeBtn) applyTcMergeBtn.addEventListener('click', handleApplyTcMerge);
 
     var cancelConfBtn = document.getElementById('btn-confirm-action-cancel');
     if (cancelConfBtn) {
@@ -1377,7 +1428,8 @@
       pickedSource.period,
       pickedSource.classId,
       todayYmd,
-      fourWeekCache
+      fourWeekCache,
+      { nowIso: new Date().toISOString() }
     );
     panel.classList.remove('hidden');
 
@@ -1491,7 +1543,7 @@
     }
 
     if (subBox && Core.classifySwapSlots4Weeks) {
-      var cls4 = Core.classifySwapSlots4Weeks(state, pickedSource.date, pickedSource.period, pickedSource.classId, todayYmd, { cache: fourWeekCache, maxDepth: 2 });
+      var cls4 = Core.classifySwapSlots4Weeks(state, pickedSource.date, pickedSource.period, pickedSource.classId, todayYmd, { cache: fourWeekCache, maxDepth: 2, nowIso: new Date().toISOString() });
       if (cls4.ok) {
         var extraCands = cls4.candidates.filter(function (c) { return c.grade === 'chain' || c.grade === 'substitute'; }).slice(0, 6);
         var sumLine = '<strong>5단계 판정 요약:</strong> ' +
@@ -1822,6 +1874,7 @@
         }).join('') +
         '</div>';
     }
+    renderTeacherConstraintsCard();
 
     // ④ 과목별 총 수요 · 평균 시수 · 교사별 예상 기준시수 화면
     var s4SubjBody = document.getElementById('step4-subject-avg-body');
@@ -2135,7 +2188,25 @@
         t.maxHours = Core.computeTeacherActualHoursBreakdown(state, t.id).total;
       }
       var rawU = tr.querySelector('[data-t-field="unavailableSlots"]').value;
-      t.unavailableSlots = rawU.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      var parsedU = rawU.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      var prevU = Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [];
+      if (parsedU.join(',') !== prevU.join(',')) {
+        if (typeof TC !== 'undefined') {
+          var nowU = new Date().toISOString();
+          var nt = TC.normalizeTeacher(t);
+          prevU.forEach(function (k) {
+            if (parsedU.indexOf(k) === -1) nt = TC.setConstraint(nt, k, null, 'free', { at: nowU, by: '관리자' });
+          });
+          parsedU.forEach(function (k) {
+            if (prevU.indexOf(k) === -1) nt = TC.setConstraint(nt, k, null, 'noAssign', { at: nowU, by: '관리자' });
+          });
+          t.unavailableSlots = nt.unavailableSlots;
+          t.constraintMeta = nt.constraintMeta;
+        } else {
+          t.unavailableSlots = parsedU;
+        }
+      }
+      // pinnedSlots, constraintMeta, constraintMemo, constraintMemoAt는 DOM 표에서 덮어쓰지 않음
     });
 
     document.querySelectorAll('#master-assignments-body tr[data-a-idx]').forEach(function (tr) {
@@ -4771,76 +4842,375 @@
     modal.classList.remove('hidden');
   }
 
-  function openUnavailMatrixModal(teacherIdx) {
-    if (!state || !state.teachers || !state.teachers[teacherIdx]) return;
-    editingUnavailTeacherIdx = teacherIdx;
-    var t = state.teachers[teacherIdx];
-    var modal = document.getElementById('unavail-matrix-modal');
-    var titleEl = document.getElementById('unavail-matrix-title');
-    var tbl = document.getElementById('unavail-matrix-table');
-    if (!modal || !tbl) return;
-    if (titleEl) titleEl.textContent = t.name + ' 교사 — 출강 불가 시간 선택';
+  var editingTcDraft = null;
+  var pendingTcMergeFiles = [];
+  var lastTcMergePreview = null;
 
-    var curSlots = Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [];
-    var slotSet = {};
-    curSlots.forEach(function (s) { slotSet[String(s).trim()] = true; });
-    var days = ['월', '화', '수', '목', '금'];
+  function renderTeacherConstraintsCard() {
+    var tbody = document.getElementById('tc-summary-body');
+    var warnBox = document.getElementById('tc-warnings-box');
+    var modeSel = document.getElementById('tc-merge-mode');
+    var rbBtn = document.getElementById('btn-tc-rollback');
+    if (!tbody || !state || typeof TC === 'undefined') return;
+    if (modeSel) modeSel.value = (state.settings && state.settings.constraintMergeMode) || 'latest';
+    if (rbBtn) rbBtn.classList.toggle('hidden', !(Array.isArray(state.tcBackups) && state.tcBackups.length > 0));
+
     var dp = (state.settings && state.settings.dayPeriods) || { '월': 7, '화': 7, '수': 6, '목': 7, '금': 6 };
+    var teachers = (state.teachers || []).filter(function (t) { return t && t.isActive !== false; });
+    var warns = TC.validate(teachers, state.assignments || [], dp);
+    if (warnBox) {
+      warnBox.innerHTML = warns.length
+        ? warns.map(function (w) { return '<span class="badge badge-warn" style="margin:2px 4px 2px 0;">' + Common.escapeHtml(w.message) + '</span>'; }).join('')
+        : '<span class="muted">가용 시수 부족 또는 중복 고정 수업 경고가 없습니다.</span>';
+    }
+
+    tbody.innerHTML = teachers.map(function (rawT) {
+      var origIdx = (state.teachers || []).indexOf(rawT);
+      var t = TC.normalizeTeacher(rawT);
+      var unavailTxt = t.unavailableSlots.length ? t.unavailableSlots.join(', ') : '-';
+      var pinTxt = t.pinnedSlots.length
+        ? t.pinnedSlots.map(function (p) { return p.day + p.period + '(' + (p.classId || '') + ' ' + (p.subject || '') + ')'; }).join(', ')
+        : '-';
+      var latestBy = '';
+      var latestAt = '';
+      Object.keys(t.constraintMeta || {}).forEach(function (k) {
+        var m = t.constraintMeta[k];
+        if (m && m.at && m.at >= latestAt) { latestAt = m.at; latestBy = m.by || ''; }
+      });
+      var srcBadge = latestBy ? ('<span class="badge badge-muted">' + Common.escapeHtml(latestBy) + '</span>') : '<span class="muted">-</span>';
+      return '<tr>' +
+        '<td><strong>' + Common.escapeHtml(t.name) + '</strong></td>' +
+        '<td>' + Common.escapeHtml(unavailTxt) + '</td>' +
+        '<td>' + Common.escapeHtml(pinTxt) + '</td>' +
+        '<td class="muted" style="font-size:0.82rem;">' + Common.escapeHtml(t.constraintMemo || '-') + '</td>' +
+        '<td>' + srcBadge + '</td>' +
+        '<td><button type="button" class="btn btn-sm" data-tc-edit="' + origIdx + '">제약 편집</button></td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="6" class="muted">등록된 교사가 없습니다.</td></tr>';
+
+    tbody.querySelectorAll('[data-tc-edit]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openUnavailMatrixModal(Number(btn.getAttribute('data-tc-edit')));
+      });
+    });
+  }
+
+  function getSelectedPinClassAndSubject() {
+    var sel = document.getElementById('tc-pin-class');
+    var cust = document.getElementById('tc-pin-class-custom');
+    var subInp = document.getElementById('tc-pin-subject');
+    var classId = '';
+    if (sel) {
+      classId = sel.value === '__CUSTOM__' ? (cust ? cust.value.trim() : '') : sel.value;
+    }
+    var subject = subInp ? subInp.value.trim() : '';
+    return { classId: classId, subject: subject };
+  }
+
+  function renderUnavailMatrixModalGrid() {
+    var tbl = document.getElementById('unavail-matrix-table');
+    var availLine = document.getElementById('tc-modal-avail-line');
+    if (!tbl || !editingTcDraft || typeof TC === 'undefined') return;
+    var days = TC.DAYS;
+    var dp = (state && state.settings && state.settings.dayPeriods) || TC.DEFAULT_DAY_PERIODS;
     var maxP = Math.max.apply(null, days.map(function (d) { return Number(dp[d]) || 7; }));
 
     var thead = '<thead><tr><th>교시</th>' + days.map(function (d) {
-      var wholeChecked = slotSet[d] ? ' checked' : '';
+      var wholeChecked = editingTcDraft.unavailableSlots.indexOf(d) !== -1 ? ' checked' : '';
       return '<th>' + d + '<br><label style="font-size:0.75rem;font-weight:400;"><input type="checkbox" data-unavail-day="' + d + '"' + wholeChecked + ' /> 종일</label></th>';
     }).join('') + '</tr></thead>';
 
     var tbody = '<tbody>';
     for (var p = 1; p <= maxP; p++) {
-      tbody += '<tr><td>' + p + '교시</td>';
+      tbody += '<tr><td class="period-col" data-tc-period-toggle="' + p + '" title="클릭 시 ' + p + '교시 전체 토글" style="cursor:pointer;">' + p + '교시</td>';
       for (var di = 0; di < days.length; di++) {
         var day = days[di];
         var dMax = Number(dp[day]) || 7;
         if (p > dMax) {
           tbody += '<td class="muted">-</td>';
         } else {
-          var key = day + '-' + p;
-          var checked = slotSet[key] ? ' checked' : '';
-          tbody += '<td class="' + (slotSet[key] || slotSet[day] ? 'is-blocked' : '') + '">' +
-            '<input type="checkbox" data-unavail-slot="' + key + '"' + checked + ' />' +
-            '</td>';
+          var st = TC.slotState(editingTcDraft, day, p);
+          var clsArr = [];
+          var label = '';
+          if (st.state === 'noAssign') {
+            clsArr.push('is-blocked');
+            label = 'X';
+          } else if (st.state === 'noMove') {
+            clsArr.push('is-pinned');
+            label = ((st.pin && st.pin.classId ? st.pin.classId + ' ' : '') + (st.pin && st.pin.subject ? st.pin.subject : '고정')).trim();
+          }
+          if (st.meta && st.meta.by && st.meta.by !== '관리자') {
+            clsArr.push('is-uploaded');
+          }
+          var titleTxt = st.meta && st.meta.by ? (st.meta.by + ' · ' + (st.meta.at || '')) : '';
+          tbody += '<td class="' + clsArr.join(' ') + '" data-unavail-cell="' + day + '-' + p + '"' +
+            (titleTxt ? ' title="' + Common.escapeHtml(titleTxt) + '"' : '') +
+            ' style="font-size:0.78rem;min-width:58px;">' + Common.escapeHtml(label) + '</td>';
         }
       }
       tbody += '</tr>';
     }
     tbody += '</tbody>';
     tbl.innerHTML = thead + tbody;
+
+    tbl.querySelectorAll('td[data-unavail-cell]').forEach(function (td) {
+      td.addEventListener('click', function () {
+        var parts = td.getAttribute('data-unavail-cell').split('-');
+        var d = parts[0];
+        var per = Number(parts[1]);
+        var cur = TC.slotState(editingTcDraft, d, per).state;
+        var next = cur === 'free' ? 'noAssign' : (cur === 'noAssign' ? 'noMove' : 'free');
+        var pinInfo = getSelectedPinClassAndSubject();
+        editingTcDraft = TC.setConstraint(editingTcDraft, d, per, next, {
+          classId: pinInfo.classId,
+          subject: pinInfo.subject,
+          by: '관리자'
+        });
+        renderUnavailMatrixModalGrid();
+      });
+    });
+    tbl.querySelectorAll('input[data-unavail-day]').forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        editingTcDraft = TC.toggleLine(editingTcDraft, cb.getAttribute('data-unavail-day'), true, { dayPeriods: dp, by: '관리자' });
+        renderUnavailMatrixModalGrid();
+      });
+    });
+    tbl.querySelectorAll('[data-tc-period-toggle]').forEach(function (td) {
+      td.addEventListener('click', function () {
+        editingTcDraft = TC.toggleLine(editingTcDraft, Number(td.getAttribute('data-tc-period-toggle')), false, { dayPeriods: dp, by: '관리자' });
+        renderUnavailMatrixModalGrid();
+      });
+    });
+
+    if (availLine) {
+      var av = TC.availability(editingTcDraft, (state && state.assignments) || [], dp);
+      availLine.innerHTML = '배정 가능 칸 <strong>' + av.availableSlots + ' / ' + av.totalSlots + '</strong> · 담당 시수 ' + av.assignedHours + 'h' +
+        (av.shortage > 0 ? (' <span class="badge badge-warn">가용 칸 ' + av.shortage + '시간 부족</span>') : '');
+    }
+  }
+
+  function openUnavailMatrixModal(teacherIdx) {
+    if (!state || !state.teachers || !state.teachers[teacherIdx]) return;
+    editingUnavailTeacherIdx = teacherIdx;
+    var t = state.teachers[teacherIdx];
+    editingTcDraft = typeof TC !== 'undefined' ? TC.normalizeTeacher(t) : null;
+    var modal = document.getElementById('unavail-matrix-modal');
+    var titleEl = document.getElementById('unavail-matrix-title');
+    if (!modal) return;
+    if (titleEl) titleEl.textContent = t.name + ' 교사 — 출강 불가·고정 수업';
+
+    // 담당 배정 학급 목록 + 직접 입력 옵션
+    var pinClsSel = document.getElementById('tc-pin-class');
+    var pinClsCust = document.getElementById('tc-pin-class-custom');
+    var pinSubInp = document.getElementById('tc-pin-subject');
+    if (pinClsSel) {
+      var tAssigns = (state.assignments || []).filter(function (a) { return a.teacherId === t.id; });
+      var seenCls = {};
+      var clsOpts = [];
+      tAssigns.forEach(function (a) {
+        if (a.classId && !seenCls[a.classId]) {
+          seenCls[a.classId] = true;
+          clsOpts.push(a.classId);
+        }
+      });
+      if (!clsOpts.length) {
+        (state.classes || []).forEach(function (c) {
+          if (c.isActive !== false && !seenCls[c.id]) {
+            seenCls[c.id] = true;
+            clsOpts.push(c.id);
+          }
+        });
+      }
+      pinClsSel.innerHTML = clsOpts.map(function (cid) {
+        return '<option value="' + Common.escapeHtml(cid) + '">' + Common.escapeHtml(cid) + '</option>';
+      }).join('') + '<option value="__CUSTOM__">직접 입력...</option>';
+      if (pinClsCust) { pinClsCust.value = ''; pinClsCust.classList.add('hidden'); }
+    }
+    if (pinSubInp) {
+      var firstSubj = (Array.isArray(t.subjects) && t.subjects[0]) || String(t.subject || '').split(/[,\n\r]+/)[0].trim();
+      pinSubInp.value = firstSubj || '';
+    }
+    var memoEl = document.getElementById('tc-modal-memo');
+    if (memoEl) memoEl.value = (editingTcDraft && editingTcDraft.constraintMemo) || '';
+
+    renderUnavailMatrixModalGrid();
     modal.classList.remove('hidden');
   }
 
   function saveUnavailMatrixModal() {
     if (editingUnavailTeacherIdx === null || !state || !state.teachers[editingUnavailTeacherIdx]) return;
-    var tbl = document.getElementById('unavail-matrix-table');
-    if (!tbl) return;
-    var nextSlots = [];
-    var dayChecked = {};
-    tbl.querySelectorAll('input[data-unavail-day]').forEach(function (cb) {
-      if (cb.checked) {
-        var d = cb.getAttribute('data-unavail-day');
-        dayChecked[d] = true;
-        nextSlots.push(d);
+    if (editingTcDraft && typeof TC !== 'undefined') {
+      var memoEl = document.getElementById('tc-modal-memo');
+      if (memoEl) {
+        editingTcDraft = TC.setMemo(editingTcDraft, memoEl.value);
       }
-    });
-    tbl.querySelectorAll('input[data-unavail-slot]').forEach(function (cb) {
-      if (cb.checked) {
-        var k = cb.getAttribute('data-unavail-slot');
-        var dPart = k.split('-')[0];
-        if (!dayChecked[dPart]) nextSlots.push(k);
-      }
-    });
-    state.teachers[editingUnavailTeacherIdx].unavailableSlots = nextSlots;
+      Object.assign(state.teachers[editingUnavailTeacherIdx], editingTcDraft);
+      var rowInput = document.querySelector('#master-teachers-body tr[data-t-idx="' + editingUnavailTeacherIdx + '"] [data-t-field="unavailableSlots"]');
+      if (rowInput) rowInput.value = (editingTcDraft.unavailableSlots || []).join(', ');
+    }
     document.getElementById('unavail-matrix-modal').classList.add('hidden');
     editingUnavailTeacherIdx = null;
+    editingTcDraft = null;
     renderMasterData();
-    Common.showToast('출강 불가 시간을 반영했습니다. (저장 버튼으로 확정하세요)', 'info');
+    Common.showToast('출강 불가·고정 수업을 반영했습니다. (저장 버튼으로 확정하세요)', 'info');
+  }
+
+  function handleDownloadTcJson() {
+    if (!state || typeof TC === 'undefined') return;
+    var data = TC.toFile(state.teachers || [], new Date().toISOString());
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = '교사제약_' + Shared.formatDateYMD(new Date()) + '.json';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    Common.showToast('교사 제약 JSON 파일을 내려받았습니다.', 'success');
+  }
+
+  function handleDownloadTcCsv() {
+    if (!state || typeof TC === 'undefined') return;
+    var csv = TC.toCsv(state.teachers || []);
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = '교사제약_' + Shared.formatDateYMD(new Date()) + '.csv';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    Common.showToast('교사 제약 CSV 파일을 내려받았습니다.', 'success');
+  }
+
+  async function handleUploadTcFiles(e) {
+    var files = Array.from((e.target && e.target.files) || []);
+    if (!files.length || !state || typeof TC === 'undefined') return;
+    pendingTcMergeFiles = [];
+    try {
+      for (var i = 0; i < files.length; i++) {
+        var f = files[i];
+        var txt = await f.text();
+        var parsed = /\.json$/i.test(f.name) ? TC.parseJson(txt) : TC.parseCsv(txt, { by: f.name });
+        pendingTcMergeFiles.push({ fileName: f.name, parsed: parsed });
+      }
+      openTcMergePreviewModal();
+    } catch (err) {
+      Common.showToast('제약 파일 읽기 오류: ' + err.message, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  function openTcMergePreviewModal() {
+    var modal = document.getElementById('tc-merge-modal');
+    var body = document.getElementById('tc-merge-body');
+    var applyBtn = document.getElementById('btn-apply-tc-merge');
+    if (!modal || !body || !state || typeof TC === 'undefined') return;
+
+    var mode = (document.getElementById('tc-merge-mode') && document.getElementById('tc-merge-mode').value) || 'latest';
+    var fileErrors = [];
+    var workingTeachers = (state.teachers || []).map(TC.normalizeTeacher);
+    var allChanges = [];
+    var allConflicts = [];
+    var allUnmatched = [];
+
+    pendingTcMergeFiles.forEach(function (pf) {
+      if (!pf.parsed || !pf.parsed.ok) {
+        (pf.parsed && pf.parsed.errors ? pf.parsed.errors : ['파일 형식 오류']).forEach(function (msg) {
+          fileErrors.push(pf.fileName + ': ' + msg);
+        });
+        return;
+      }
+      var res = TC.mergeConstraints(workingTeachers, pf.parsed.teachers || [], { mode: mode });
+      workingTeachers = res.teachers;
+      allChanges = allChanges.concat(res.changes || []);
+      allConflicts = allConflicts.concat(res.conflicts || []);
+      (res.unmatched || []).forEach(function (u) {
+        allUnmatched.push(Object.assign({ fileName: pf.fileName }, u));
+      });
+    });
+
+    lastTcMergePreview = {
+      hasErrors: fileErrors.length > 0,
+      teachers: workingTeachers,
+      changes: allChanges,
+      conflicts: allConflicts,
+      unmatched: allUnmatched
+    };
+
+    var html = '';
+    if (fileErrors.length > 0) {
+      html += '<div class="badge-danger" style="padding:8px 10px;border-radius:8px;margin-bottom:10px;"><strong>파일 오류 (수정 후 다시 올리세요):</strong><br>' +
+        fileErrors.map(Common.escapeHtml).join('<br>') + '</div>';
+    }
+    html += '<h4 style="margin:6px 0;">변경 내역 (' + allChanges.length + '건)</h4>';
+    if (allChanges.length) {
+      html += '<div class="table-wrap"><table class="timetable"><thead><tr><th>교사</th><th>칸</th><th>이전</th><th>이후</th><th>출처</th></tr></thead><tbody>' +
+        allChanges.map(function (c) {
+          return '<tr><td>' + Common.escapeHtml(c.teacherName) + '</td><td>' + Common.escapeHtml(c.key) + '</td><td>' +
+            Common.escapeHtml(c.from) + '</td><td>' + Common.escapeHtml(c.to) + '</td><td>' + Common.escapeHtml(c.by) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    } else {
+      html += '<p class="muted">변경 사항이 없습니다.</p>';
+    }
+
+    if (allConflicts.length) {
+      html += '<h4 style="margin:10px 0 6px;">충돌 내역 (' + allConflicts.length + '건)</h4>' +
+        '<div class="table-wrap"><table class="timetable"><thead><tr><th>교사</th><th>칸</th><th>관리자</th><th>파일</th><th>채택</th></tr></thead><tbody>' +
+        allConflicts.map(function (cf) {
+          return '<tr><td>' + Common.escapeHtml(cf.teacherName) + '</td><td>' + Common.escapeHtml(cf.key) + '</td><td>' +
+            Common.escapeHtml(cf.adminVal.t) + '</td><td>' + Common.escapeHtml(cf.fileVal.t) + '</td><td><strong>' +
+            (cf.chosen === 'file' ? '파일 채택' : '관리자 유지') + '</strong> (' + Common.escapeHtml(cf.reason) + ')</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+
+    if (allUnmatched.length) {
+      html += '<h4 style="margin:10px 0 6px;">명단에 없는 교사 (' + allUnmatched.length + '명 — 체크 시 새 교사로 추가)</h4>' +
+        allUnmatched.map(function (u, idx) {
+          return '<label style="display:block;margin:4px 0;"><input type="checkbox" data-tc-adopt="' + idx + '" /> ' +
+            Common.escapeHtml((u.name || '(이름없음)') + ' (' + (u.subject || '과목미상') + ', ' + u.fileName + ')') + '</label>';
+        }).join('');
+    }
+
+    body.innerHTML = html;
+    if (applyBtn) applyBtn.disabled = fileErrors.length > 0;
+    modal.classList.remove('hidden');
+  }
+
+  async function handleApplyTcMerge() {
+    if (!lastTcMergePreview || lastTcMergePreview.hasErrors || !state || typeof TC === 'undefined') return;
+    if (!Array.isArray(state.tcBackups)) state.tcBackups = [];
+    state.tcBackups.push({
+      backedUpAt: new Date().toISOString(),
+      teachers: Shared.clone(state.teachers || [])
+    });
+
+    var nextTeachers = Shared.clone(lastTcMergePreview.teachers || []);
+    document.querySelectorAll('#tc-merge-body input[data-tc-adopt]:checked').forEach(function (cb) {
+      var u = lastTcMergePreview.unmatched[Number(cb.getAttribute('data-tc-adopt'))];
+      if (!u) return;
+      var newId = u.id || ('T_' + Math.random().toString(36).slice(2, 6).toUpperCase());
+      var baseT = { id: newId, name: u.name || '신규교사', subject: u.subject || '국어', subjects: u.subject ? [u.subject] : [], isActive: true };
+      nextTeachers.push(TC.adoptIncoming(baseT, u));
+    });
+
+    state.teachers = nextTeachers;
+    var res = await server.saveMasterData({ teachers: state.teachers });
+    if (res && res.ok) state = res.data;
+    pendingTcMergeFiles = [];
+    lastTcMergePreview = null;
+    document.getElementById('tc-merge-modal').classList.add('hidden');
+    renderAll();
+    Common.showToast('교사 제약을 병합 반영했습니다.', 'success');
+  }
+
+  async function handleRollbackTcMerge() {
+    if (!state || !Array.isArray(state.tcBackups) || !state.tcBackups.length) return;
+    var last = state.tcBackups.pop();
+    state.teachers = last.teachers || [];
+    var res = await server.saveMasterData({ teachers: state.teachers });
+    if (res && res.ok) state = res.data;
+    renderAll();
+    Common.showToast('직전 제약 병합을 되돌렸습니다.', 'info');
   }
 
   // 2단계 설정(창체·스클 칸, 33 배분안)을 서버에 바로 저장한다.

@@ -5,6 +5,7 @@ const Common = require('../src/common.js');
 const Hwpx = require('../src/hwpx.js');
 const ExcelIO = require('../src/excel_io.js');
 const TT17 = require('../src/tt17.js');
+const TC = require('../src/tc.js');
 
 async function run() {
   console.log('1. 소규모 중학교 샘플 데이터 정합성 검증...');
@@ -1797,7 +1798,67 @@ async function run() {
   assert.strictEqual(dupVal.ok, false);
   assert.ok(dupVal.errors[0].includes('박영어') && !dupVal.errors[0].includes('T_C'), '15-9 #9: 교사 ID 대신 이름 표시: ' + dupVal.errors[0]);
 
-  console.log('\n[PASS] 모든 자동화 테스트(47개 시나리오) 통과! (55개 파일 통합: ' + elapsedMs + 'ms)');
+  console.log('48. 교사 제약 등록부(5시트 해제·관리자 최신유지·SA 고정수업/출강불가 회피·교체 차단) 검증...');
+  require('./tc.spec.js');
+  // 5시트 근무 조건 시트에서 교사가 '목-7'을 지운 파일 생성 -> 올리면 해제, 내보낸 뒤 관리자 추가한 '금-1' 유지
+  const s48 = Common.createSampleState('2026-12-14T00:00:00.000Z');
+  s48.teachers[0] = TC.setConstraint(s48.teachers[0], '목', 7, 'noAssign', { at: '2026-12-14T01:00:00.000Z', by: '관리자' });
+  s48.teachers[0] = TC.setConstraint(s48.teachers[0], '월', 4, 'noMove', { classId: '2-1', subject: '국어', at: '2026-12-14T01:00:00.000Z', by: '관리자' });
+  const wbBytes48 = ExcelIO.buildTeacher5SheetXlsxBytes(s48, s48.teachers[0].id, 1);
+  const parsed5 = await ExcelIO.parseAllSheetsFromXlsxBuffer(wbBytes48);
+  // 내보낸 뒤 관리자가 금-1 추가 (더 늦은 시각)
+  const futureAt = new Date(Date.now() + 60000).toISOString();
+  s48.teachers[0] = TC.setConstraint(s48.teachers[0], '금', 1, 'noAssign', { at: futureAt, by: '관리자' });
+  // 교사가 근무 조건 시트에서 목-7 삭제
+  const condRows48 = parsed5.find(sh => Array.isArray(sh) && sh.some(r => r && r[0] === '기준일시'));
+  assert.ok(condRows48, '5시트 근무 조건 시트 존재');
+  assert.ok(condRows48.some(r => r[0] === '기준일시' && r[1]), '근무 조건 시트 기준일시 행 존재');
+  assert.ok(condRows48.some(r => String(r[0]).indexOf('이동금지') !== -1), '근무 조건 시트 이동금지 행 존재');
+  condRows48.forEach(r => { if (r[0] === '출강불가(요일/교시)') r[1] = ''; });
+  const int48 = ExcelIO.integrateTeacher5SheetWorkbooks(s48, [{ fileName: '김민수.xlsx', sheets: parsed5 }]);
+  const mergedT0 = int48.teachers.find(t => t.id === s48.teachers[0].id);
+  assert.strictEqual(TC.slotState(mergedT0, '목', 7).state, 'free', '5시트에서 교사가 지운 목-7 해제됨');
+  assert.strictEqual(TC.slotState(mergedT0, '금', 1).state, 'noAssign', '내보낸 뒤 관리자가 추가한 금-1 유지됨');
+
+  // SA 생성기: 고정 수업(월 4교시 2-1 국어) 선배치 + 출강 불가(화) 회피 + 교체 화면 ⛔ 불가 사유
+  const s48Sa = {
+    settings: { dayPeriods: { '월': 5, '화': 5, '수': 5, '목': 5, '금': 5 }, holidays: [], activeSemester: 1 },
+    classes: [{ id: '2-1', grade: 2, classNum: 1, isActive: true }],
+    teachers: [
+      TC.normalizeTeacher({
+        id: 'T_K', name: '김국어', subject: '국어', unavailableSlots: ['화'],
+        pinnedSlots: [{ day: '월', period: 4, classId: '2-1', subject: '국어' }], isActive: true
+      }),
+      TC.normalizeTeacher({ id: 'T_M', name: '이수학', subject: '수학', unavailableSlots: [], isActive: true })
+    ],
+    assignments: [
+      { id: 'A_K', grade: 2, semester: 1, classId: '2-1', subject: '국어', teacherId: 'T_K', weeklyHours: 3 },
+      { id: 'A_M', grade: 2, semester: 1, classId: '2-1', subject: '수학', teacherId: 'T_M', weeklyHours: 3 }
+    ],
+    fixedSlots: [],
+    lockedSlots: [],
+    baseTimetable: [],
+    exams: [],
+    changes: []
+  };
+  const sa48 = Core.generateTimetableSA(s48Sa);
+  const pinnedSlot48 = sa48.baseTimetable.find(b => b.classId === '2-1' && b.dayOfWeek === '월' && b.period === 4);
+  assert.ok(pinnedSlot48 && pinnedSlot48.teacherId === 'T_K' && pinnedSlot48.subject === '국어' && pinnedSlot48.locked, 'SA 고정 수업 월 4교시 2-1 국어 선배치');
+  const tueViol48 = sa48.baseTimetable.filter(b => b.teacherId === 'T_K' && b.dayOfWeek === '화');
+  assert.strictEqual(tueViol48.length, 0, 'SA 출강 불가(화)에 김국어 수업 0건');
+
+  // 교체 판정: 고정 수업 칸은 ⛔ 불가 + 이름·요일·교시 사유
+  s48Sa.baseTimetable = sa48.baseTimetable;
+  const cache48 = Core.build4WeekEffectiveGridCache(s48Sa, '2026-12-21');
+  const busy48 = Core.buildTeacherBusyIndex(cache48.dayCellsByDate);
+  const mathSlot = sa48.baseTimetable.find(b => b.teacherId === 'T_M');
+  const mathDate = ['월', '화', '수', '목', '금'].indexOf(mathSlot.dayOfWeek);
+  const mathYmd = Core.addDaysYMD('2026-12-21', mathDate);
+  const pinBlk = Core.classifySwapSlot(s48Sa, cache48, busy48, mathYmd, mathSlot.period, '2026-12-21', 4, '2-1', { todayStr: '2026-12-21' });
+  assert.strictEqual(pinBlk.grade, 'blocked', '고정 수업 칸 교체 ⛔ 불가');
+  assert.ok(pinBlk.reason.includes('김국어') && pinBlk.reason.includes('월') && pinBlk.reason.includes('4교시'), '고정 수업 사유에 이름·요일·교시 포함: ' + pinBlk.reason);
+
+  console.log('\n[PASS] 모든 자동화 테스트(48개 시나리오) 통과! (55개 파일 통합: ' + elapsedMs + 'ms)');
 }
 
 run().catch(err => {

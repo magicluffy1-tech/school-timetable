@@ -235,6 +235,46 @@ async function runE2E() {
     const confCancel = page.locator('#btn-confirm-action-ok');
     if (await confCancel.isVisible()) await confCancel.click();
 
+    // 교사 제약 카드 + 3상태 매트릭스 모달 + JSON 왕복 병합 미리보기 + 390px 모바일 폭 검증
+    await page.waitForSelector('#teacher-constraints-card');
+    await page.waitForSelector('#tc-summary-body tr');
+    await page.locator('[data-tc-edit="0"]').click();
+    await page.waitForSelector('#unavail-matrix-modal:not(.hidden)');
+    const cellM1 = page.locator('td[data-unavail-cell="월-1"]');
+    await cellM1.click();
+    assert.strictEqual((await cellM1.innerText()).trim(), 'X', '1회 클릭: X(배정금지)');
+    await cellM1.click();
+    assert.ok((await cellM1.getAttribute('class')).includes('is-pinned'), '2회 클릭: 고정(이동금지)');
+    if (shotDir) {
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: path.join(shotDir, 'tc_modal_3state.png'), fullPage: false });
+    }
+    await cellM1.click();
+    assert.strictEqual((await cellM1.innerText()).trim(), '', '3회 클릭: 빈칸 복귀');
+    await cellM1.click();
+    await cellM1.click(); // 고정으로 남기고 적용
+    await page.click('#btn-save-unavail-matrix');
+
+    const [tcJsonDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#btn-tc-dl-json')
+    ]);
+    assert.ok(tcJsonDl.suggestedFilename().endsWith('.json'), '제약 JSON 다운로드 확인');
+    const tcJsonPath = await tcJsonDl.path();
+    await page.setInputFiles('#input-tc-upload', tcJsonPath);
+    await page.waitForSelector('#tc-merge-modal:not(.hidden)');
+    if (shotDir) {
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: path.join(shotDir, 'tc_merge_modal.png'), fullPage: false });
+    }
+    await page.click('#btn-cancel-tc-merge');
+
+    // 390px 모바일 폭 가로 넘침 없음 확인
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    assert.strictEqual(mobOverflow, false, '390px 모바일에서 가로 넘침 없음');
+    await page.setViewportSize({ width: 1280, height: 860 });
+
     const [oneDownload] = await Promise.all([
       page.waitForEvent('download'),
       page.locator('button[data-dl-one-teacher]').first().click()

@@ -1150,3 +1150,8 @@ body { font-variant-numeric: tabular-nums; }
 .x-dot { display: inline-block; min-width: 17px; height: 17px; border-radius: 9px; background: #D9482B; color: #fff; font-size: 0.68rem; font-weight: 700; line-height: 17px; text-align: center; padding: 0 4px; margin-left: 5px; vertical-align: 1px; }
 .x-newbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1100; display: flex; align-items: center; gap: 10px; background: var(--primary); color: #fff; padding: 10px 14px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); max-width: calc(100vw - 20px); font-weight: 700; }
 .x-newbar .btn { background: rgba(255, 255, 255, 0.15); color: #fff; border-color: rgba(255, 255, 255, 0.3); }
+
+/* ===== v6: 교사 제약 (2026-12-14) ===== */
+.unavail-matrix td.is-pinned { background: #E3EFE8; color: var(--primary); font-weight: 600; }
+.unavail-matrix td.is-uploaded { box-shadow: inset 0 0 0 2px var(--amber); }
+.unavail-matrix td[data-unavail-cell] { cursor: pointer; user-select: none; }

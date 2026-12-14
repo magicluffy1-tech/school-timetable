@@ -1,4 +1,4 @@
-const CACHE_NAME = 'timetable-staff-v44';
+const CACHE_NAME = 'timetable-staff-v45';
 const ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const ASSETS = [
   './config.js',
   './shared.js',
   './core.js',
+  './tc.js',
   './tt17.js',
   './common.js',
   './hwpx.js',

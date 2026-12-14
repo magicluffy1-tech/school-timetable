@@ -64,6 +64,26 @@
     return false;
   }
 
+  function isTeacherPinned(teacher, dayOfWeek, period) {
+    if (!teacher || !Array.isArray(teacher.pinnedSlots)) return false;
+    var d = String(dayOfWeek || '').trim();
+    var p = Number(period);
+    for (var i = 0; i < teacher.pinnedSlots.length; i++) {
+      var pin = teacher.pinnedSlots[i];
+      if (pin && pin.day === d && Number(pin.period) === p) return pin;
+    }
+    return false;
+  }
+
+  function pinnedBlockReason(teacher, dayOfWeek, period) {
+    var pin = isTeacherPinned(teacher, dayOfWeek, period);
+    if (!pin) return '';
+    var name = (teacher && teacher.name) ? teacher.name : '해당 교사';
+    var clsTxt = pin.classId ? (' ' + pin.classId) : '';
+    var subTxt = pin.subject ? (' ' + pin.subject) : '';
+    return name + ' 선생님 이동금지 수업(' + dayOfWeek + ' ' + period + '교시' + clsTxt + subTxt + ')';
+  }
+
   /**
    * 기초 시간표 충돌 및 제약 검증
    */
@@ -397,6 +417,42 @@
       }
     });
 
+    // 1-2) 교사 이동금지(고정 수업 pinnedSlots) 선배치 및 잠금
+    var teacherMapSA = {};
+    teachers.forEach(function (t) { if (t && t.id) teacherMapSA[t.id] = t; });
+    var pinTeacherSlot = {};
+    var pinErrors = [];
+    var pinnedUsedByAssign = {};
+    teachers.forEach(function (t) {
+      if (!t || t.isActive === false || !Array.isArray(t.pinnedSlots)) return;
+      t.pinnedSlots.forEach(function (pin) {
+        if (!pin || !pin.day || !pin.period || !pin.classId) return;
+        if (isTeacherUnavailable(t, pin.day, pin.period)) return; // 배정금지 우선
+        var tpKey = t.id + '__' + pin.day + '__' + Number(pin.period);
+        if (pinTeacherSlot[tpKey]) {
+          pinErrors.push(t.name + ' 선생님 고정 수업이 ' + pin.day + ' ' + pin.period + '교시에 중복 지정되었습니다.');
+          return;
+        }
+        pinTeacherSlot[tpKey] = true;
+        if (grid[pin.classId] && grid[pin.classId][pin.day] && Number(pin.period) <= (dayPeriods[pin.day] || 7)) {
+          var matchAssign = assignments.find(function (a) {
+            return a.classId === pin.classId && a.teacherId === t.id && (!pin.subject || a.subject === pin.subject);
+          });
+          var aid = matchAssign ? matchAssign.id : ('PIN_' + t.id + '_' + pin.day + '_' + pin.period);
+          grid[pin.classId][pin.day][Number(pin.period)] = {
+            assignId: aid,
+            subject: pin.subject || (matchAssign ? matchAssign.subject : '고정'),
+            teacherId: t.id,
+            locked: true,
+            pinned: true,
+            blockSize: 1,
+            blockGroupId: null
+          };
+          if (matchAssign) pinnedUsedByAssign[matchAssign.id] = (pinnedUsedByAssign[matchAssign.id] || 0) + 1;
+        }
+      });
+    });
+
     // 2) 수업 배정 목록을 단일(1) 및 2연강 블록(2) 노드로 분해하여 초기 배치
     var blockCounter = 1;
     var unplaced = [];
@@ -411,12 +467,15 @@
         var maxP = dayPeriods[d] || 7;
         for (var p = 1; p <= maxP; p++) {
           var lc = grid[cls.id][d][p];
-          if (lc && lc.locked && String(lc.subject || '').indexOf('창체') !== -1) lockedCreative += 1;
+          if (lc && lc.locked && !lc.pinned && String(lc.subject || '').indexOf('창체') !== -1) lockedCreative += 1;
         }
       });
 
       classAssigns.forEach(function (a) {
         var remaining = Number(a.weeklyHours) || 0;
+        if (pinnedUsedByAssign[a.id]) {
+          remaining = Math.max(0, remaining - pinnedUsedByAssign[a.id]);
+        }
         if (lockedCreative > 0 && (a.category === '창체' || String(a.subject || '').indexOf('창체') !== -1)) {
           var used = Math.min(lockedCreative, remaining);
           remaining -= used;
@@ -444,17 +503,21 @@
         }
       });
 
-      // 2연강 블록 먼저 인접 빈 슬롯에 배치
+      // 2연강 블록 먼저 인접 빈 슬롯에 배치 (초기 배치에서도 출강 불가 회피)
       doubles.forEach(function (dbl) {
         var placed = false;
-        for (var dIdx = 0; dIdx < DAYS.length && !placed; dIdx++) {
-          var d = DAYS[dIdx];
-          var maxP = dayPeriods[d] || 7;
-          for (var p = 1; p < maxP && !placed; p++) {
-            if (!grid[cls.id][d][p] && !grid[cls.id][d][p + 1]) {
-              grid[cls.id][d][p] = Object.assign({}, dbl, { blockPart: 1, locked: false });
-              grid[cls.id][d][p + 1] = Object.assign({}, dbl, { blockPart: 2, locked: false });
-              placed = true;
+        var tObjD = teacherMapSA[dbl.teacherId];
+        for (var pass = 0; pass < 2 && !placed; pass++) {
+          for (var dIdx = 0; dIdx < DAYS.length && !placed; dIdx++) {
+            var d = DAYS[dIdx];
+            var maxP = dayPeriods[d] || 7;
+            for (var p = 1; p < maxP && !placed; p++) {
+              if (!grid[cls.id][d][p] && !grid[cls.id][d][p + 1]) {
+                if (pass === 0 && (isTeacherUnavailable(tObjD, d, p) || isTeacherUnavailable(tObjD, d, p + 1))) continue;
+                grid[cls.id][d][p] = Object.assign({}, dbl, { blockPart: 1, locked: false });
+                grid[cls.id][d][p + 1] = Object.assign({}, dbl, { blockPart: 2, locked: false });
+                placed = true;
+              }
             }
           }
         }
@@ -465,21 +528,30 @@
         }
       });
 
-      // 단일 교시 빈 슬롯에 순차 배치
-      var sIdx = 0;
-      for (var dIdx2 = 0; dIdx2 < DAYS.length && sIdx < singles.length; dIdx2++) {
-        var d2 = DAYS[dIdx2];
-        var maxP2 = dayPeriods[d2] || 7;
-        for (var p2 = 1; p2 <= maxP2 && sIdx < singles.length; p2++) {
-          if (!grid[cls.id][d2][p2]) {
-            grid[cls.id][d2][p2] = Object.assign({}, singles[sIdx++], { locked: false });
+      // 단일 교시 빈 슬롯에 배치 (출강 불가 아닌 칸 우선, 불가피할 때만 폴백)
+      var remainingSingles = [];
+      singles.forEach(function (sg) {
+        var tObjS = teacherMapSA[sg.teacherId];
+        var placedS = false;
+        for (var passS = 0; passS < 2 && !placedS; passS++) {
+          for (var dIdx2 = 0; dIdx2 < DAYS.length && !placedS; dIdx2++) {
+            var d2 = DAYS[dIdx2];
+            var maxP2 = dayPeriods[d2] || 7;
+            for (var p2 = 1; p2 <= maxP2 && !placedS; p2++) {
+              if (!grid[cls.id][d2][p2]) {
+                if (passS === 0 && isTeacherUnavailable(tObjS, d2, p2)) continue;
+                grid[cls.id][d2][p2] = Object.assign({}, sg, { locked: false });
+                placedS = true;
+              }
+            }
           }
         }
-      }
+        if (!placedS) remainingSingles.push(sg);
+      });
       // 칸이 모자라 못 놓은 수업은 조용히 버리지 않고 알린다
-      for (; sIdx < singles.length; sIdx++) {
-        unplaced.push({ classId: cls.id, subject: singles[sIdx].subject, teacherId: singles[sIdx].teacherId });
-      }
+      remainingSingles.forEach(function (sg) {
+        unplaced.push({ classId: cls.id, subject: sg.subject, teacherId: sg.teacherId });
+      });
     });
 
     // 3) 담금질(SA) 루프
@@ -849,6 +921,10 @@
           result[key] = { swappable: false, reason: (targetCell.teacherName || targetCell.teacherId) + ' 출강 불가일' };
           continue;
         }
+        if (isTeacherPinned(teacherMap[targetCell.teacherId], targetDow, p)) {
+          result[key] = { swappable: false, reason: pinnedBlockReason(teacherMap[targetCell.teacherId], targetDow, p) };
+          continue;
+        }
         // 다른 날 교체 시 같은 반·같은 날에 동일 교사(과목 무관)가 이미 수업 중이면 배제
         if (targetDate !== sourceDate) {
           var sameDayDupReason = null;
@@ -1051,7 +1127,8 @@
   /**
    * 4주(오늘 ~ 오늘+27일) 범위 전체 교체 가능 후보 탐색
    */
-  function findSwappableSlots4Weeks(state, sourceDate, sourcePeriod, classId, todayStr, cacheArg) {
+  function findSwappableSlots4Weeks(state, sourceDate, sourcePeriod, classId, todayStr, cacheArg, options) {
+    var opts = options || {};
     var maxDateStr = addDaysYMD(todayStr, 27);
     if (!sourceDate || sourceDate < todayStr || sourceDate > maxDateStr) {
       return { ok: false, error: '오늘부터 4주 이내(' + todayStr + ' ~ ' + maxDateStr + ') 수업만 교체 요청할 수 있습니다.', candidates: [] };
@@ -1077,6 +1154,7 @@
       var maxP = Number(dayPeriods[targetDow]) || 7;
       for (var p = 1; p <= maxP; p++) {
         if (targetDate === sourceDate && Number(p) === Number(sourcePeriod)) continue;
+        if (opts.nowIso && Shared.computeExpiresAt && opts.nowIso > Shared.computeExpiresAt(targetDate, p, state && state.settings)) continue;
         if (isSlotFixedByPolicy(state, targetDate, p, classId)) continue;
         if (cache.pendingOccupied[targetDate + '__' + classId + '__' + p]) continue;
 
@@ -1085,6 +1163,7 @@
         if (targetCell.teacherId === sourceCell.teacherId) continue;
         if (isTeacherUnavailable(teacherMap[sourceCell.teacherId], targetDow, p)) continue;
         if (isTeacherUnavailable(teacherMap[targetCell.teacherId], sourceDow, sourcePeriod)) continue;
+        if (isTeacherPinned(teacherMap[targetCell.teacherId], targetDow, p)) continue;
 
         var candidate = {
           type: 'swap',
@@ -3762,6 +3841,9 @@
     if (opts.todayStr && targetDate < opts.todayStr) {
       return { grade: 'blocked', badge: '⛔ 불가', reason: '과거 날짜', reasons: ['과거 날짜'] };
     }
+    if (opts.nowIso && Shared.computeExpiresAt && opts.nowIso > Shared.computeExpiresAt(targetDate, targetPeriod, state && state.settings)) {
+      return { grade: 'blocked', badge: '⛔ 불가', reason: '시작 20분 전 경과', reasons: ['시작 20분 전 경과'] };
+    }
     var dayPeriods = (state.settings && state.settings.dayPeriods) || DEFAULT_DAY_PERIODS;
     var targetDow = Shared.getDayOfWeekKorean(targetDate);
     var sourceDow = Shared.getDayOfWeekKorean(sourceDate);
@@ -3777,6 +3859,16 @@
     if (!sourceCell || !targetCell) {
       return { grade: 'blocked', badge: '⛔ 불가', reason: '수업 없음', reasons: ['수업 없음'] };
     }
+    var teacherMap = {};
+    ((state && state.teachers) || []).forEach(function (t) { teacherMap[t.id] = t; });
+    if (isTeacherPinned(teacherMap[sourceCell.teacherId], sourceDow, sourcePeriod)) {
+      var pReasonA = pinnedBlockReason(teacherMap[sourceCell.teacherId], sourceDow, sourcePeriod);
+      return { grade: 'blocked', badge: '⛔ 불가', reason: pReasonA, reasons: [pReasonA] };
+    }
+    if (isTeacherPinned(teacherMap[targetCell.teacherId], targetDow, targetPeriod)) {
+      var pReasonB = pinnedBlockReason(teacherMap[targetCell.teacherId], targetDow, targetPeriod);
+      return { grade: 'blocked', badge: '⛔ 불가', reason: pReasonB, reasons: [pReasonB] };
+    }
     if (targetCell.locked || isSlotFixedByPolicy(state, targetDate, targetPeriod, classId)) {
       return { grade: 'blocked', badge: '⛔ 불가', reason: '고정 블록(교체 불가)', reasons: ['고정 블록'] };
     }
@@ -3784,8 +3876,6 @@
       return { grade: 'blocked', badge: '⛔ 불가', reason: '동일 교사 수업', reasons: ['동일 교사'] };
     }
 
-    var teacherMap = {};
-    ((state && state.teachers) || []).forEach(function (t) { teacherMap[t.id] = t; });
     var aName = getTeacherDisplayName(state, sourceCell.teacherId);
     var bName = getTeacherDisplayName(state, targetCell.teacherId);
     if (isTeacherUnavailable(teacherMap[sourceCell.teacherId], targetDow, targetPeriod)) {
@@ -4017,6 +4107,8 @@
     DEFAULT_DAY_PERIODS: DEFAULT_DAY_PERIODS,
     getSmallSchoolPreset: getSmallSchoolPreset,
     isTeacherUnavailable: isTeacherUnavailable,
+    isTeacherPinned: isTeacherPinned,
+    pinnedBlockReason: pinnedBlockReason,
     isAssignmentExcluded: isAssignmentExcluded,
     verifyBaseTimetable: verifyBaseTimetable,
     evaluateCost: evaluateCost,

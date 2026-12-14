@@ -504,6 +504,34 @@
           <button id="btn-add-teacher" class="btn btn-sm">+ 교사 추가</button>
         </div>
         <div id="subject-teacher-count-box" style="margin-bottom:14px;"></div>
+
+        <!-- 교사 제약 · 배정금지·이동금지 카드 (SPEC 6-1) -->
+        <div id="teacher-constraints-card" class="card" style="box-shadow:none;border:1px solid #DCE3EE;">
+          <div class="card-header">
+            <h3 class="card-title" style="margin:0;">교사 제약 · 배정금지·이동금지</h3>
+            <div class="controls-row" style="gap:6px;">
+              <button type="button" id="btn-tc-dl-json" class="btn btn-sm btn-secondary">제약 JSON 내려받기</button>
+              <button type="button" id="btn-tc-dl-csv" class="btn btn-sm btn-secondary">제약 CSV 내려받기</button>
+              <button type="button" id="btn-tc-upload" class="btn btn-sm btn-primary">제약 파일 올리기</button>
+              <input id="input-tc-upload" type="file" accept=".json,.csv" multiple class="hidden" />
+              <select id="tc-merge-mode" class="select" aria-label="제약 병합 방식">
+                <option value="latest">최신 수정 우선</option>
+                <option value="restrict">제한 우선(금지 유지)</option>
+                <option value="admin">관리자 입력 우선</option>
+              </select>
+              <button type="button" id="btn-tc-rollback" class="btn btn-sm hidden">되돌리기</button>
+            </div>
+          </div>
+          <div id="tc-warnings-box" class="muted" style="margin-bottom:8px;font-size:0.84rem;"></div>
+          <div class="table-wrap">
+            <table class="timetable">
+              <thead>
+                <tr><th>교사</th><th>배정금지</th><th>이동금지(고정 수업)</th><th>요청 메모</th><th>최근 출처</th><th>관리</th></tr>
+              </thead>
+              <tbody id="tc-summary-body"></tbody>
+            </table>
+          </div>
+        </div>
         </div>
 
         <div id="step4-demand-avg-card" class="card" style="box-shadow:none;border:1px solid #DCE3EE;">
@@ -1068,20 +1096,45 @@
     </section>
   </main>
 
-  <!-- F8: 출강 불가 요일×교시 체크박스 매트릭스 모달 -->
+  <!-- F8: 출강 불가·고정 수업 요일×교시 3상태 매트릭스 모달 -->
   <div id="unavail-matrix-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="max-width:540px;">
+    <div class="modal-card" style="max-width:640px;">
       <div class="card-header">
-        <h2 id="unavail-matrix-title" class="card-title">출강 불가 시간 선택</h2>
+        <h2 id="unavail-matrix-title" class="card-title">출강 불가·고정 수업</h2>
         <button id="btn-close-unavail-matrix" class="btn btn-sm">닫기</button>
       </div>
-      <p class="muted" style="margin-bottom:10px;">출강할 수 없는 요일 전체 또는 특정 교시를 체크하세요.</p>
-      <div class="table-wrap" style="margin-bottom:14px;">
+      <p class="muted" style="margin-bottom:8px;">칸을 클릭하면 빈칸 → X(배정금지) → 고정(이동금지) 순서로 바뀝니다. 요일 '종일'·교시 번호는 줄 전체를 토글합니다(고정 칸 제외).</p>
+      <div class="table-wrap" style="margin-bottom:10px;">
         <table class="unavail-matrix" id="unavail-matrix-table"></table>
+      </div>
+      <div class="controls-row" style="gap:6px;margin-bottom:8px;">
+        <span class="muted">고정 수업 입력:</span>
+        <select id="tc-pin-class" class="select" aria-label="고정 수업 학급"></select>
+        <input id="tc-pin-class-custom" type="text" class="input hidden" placeholder="예: 2-1" style="width:90px;" />
+        <input id="tc-pin-subject" type="text" class="input" placeholder="고정 과목" style="width:120px;" />
+      </div>
+      <div id="tc-modal-avail-line" class="muted" style="margin-bottom:8px;font-size:0.84rem;"></div>
+      <div style="margin-bottom:12px;">
+        <textarea id="tc-modal-memo" class="input" rows="2" placeholder="교사 요청 메모 (예: 화요일 오전은 어렵습니다)" style="width:100%;"></textarea>
       </div>
       <div class="controls-row" style="justify-content:flex-end; gap:8px;">
         <button id="btn-clear-unavail-matrix" class="btn btn-sm">전체 해제</button>
         <button id="btn-save-unavail-matrix" class="btn btn-sm btn-primary">적용</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 교사 제약 병합 미리보기 모달 (SPEC 6-3) -->
+  <div id="tc-merge-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:680px;">
+      <div class="card-header">
+        <h2 class="card-title">제약 파일 병합 미리보기</h2>
+        <button id="btn-close-tc-merge" class="btn btn-sm">닫기</button>
+      </div>
+      <div id="tc-merge-body" style="max-height:62vh;overflow-y:auto;margin-bottom:12px;"></div>
+      <div class="controls-row" style="justify-content:flex-end; gap:8px;">
+        <button id="btn-cancel-tc-merge" class="btn btn-sm">취소</button>
+        <button id="btn-apply-tc-merge" class="btn btn-sm btn-primary">반영</button>
       </div>
     </div>
   </div>
@@ -1148,6 +1201,7 @@
   <script src="./config.js"></script>
   <script src="./shared.js"></script>
   <script src="./core.js"></script>
+  <script src="./tc.js"></script>
   <script src="./tt17.js"></script>
   <script src="./common.js"></script>
   <script src="./hwpx.js"></script>

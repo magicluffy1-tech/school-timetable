@@ -37,6 +37,7 @@ def build_staff():
     copy_file("config.js", out / "config.js")
     copy_file("shared.js", out / "shared.js")
     copy_file("core.js", out / "core.js")
+    copy_file("tc.js", out / "tc.js")
     copy_file("tt17.js", out / "tt17.js")
     copy_file("common.js", out / "common.js")
     copy_file("hwpx.js", out / "hwpx.js")

@@ -1382,7 +1382,7 @@
 
 var SHEET_SCHEMAS = {
   '설정': ['key', 'value', 'updatedAt'],
-  '교사': ['id', 'name', 'subject', 'maxHours', 'unavailableSlots', 'isActive', 'homeroomClassId', 'extraCreativeHours', 'extraSportsHours', 'gradePlanJson', 'subjectsJson', 'isSportsTeacher'],
+  '교사': ['id', 'name', 'subject', 'maxHours', 'unavailableSlots', 'isActive', 'homeroomClassId', 'extraCreativeHours', 'extraSportsHours', 'gradePlanJson', 'subjectsJson', 'isSportsTeacher', 'pinnedSlotsJson', 'constraintMetaJson', 'constraintMemo', 'constraintMemoAt'],
   '학급': ['id', 'grade', 'classNum', 'roomName', 'isActive'],
   '학급수': ['grade', 'classCount'],
   '수업배정': ['id', 'grade', 'classId', 'subject', 'teacherId', 'weeklyHours', 'targetSemesterHours', 'preferDouble', 'excludedSlots', 'excludeReason', 'semester', 'category', 'programName', 'operationType', 'bundleId', 'curriculumRef'],
@@ -1492,6 +1492,14 @@ function loadFullState_(ss) {
     if (!Array.isArray(subjects) || !subjects.length) {
       subjects = String(t.subject || '').split(/[,\n\r/]+/).map(function (s) { return s.trim(); }).filter(Boolean);
     }
+    var pinnedSlots = [];
+    if (t.pinnedSlotsJson) {
+      try { pinnedSlots = JSON.parse(t.pinnedSlotsJson); } catch (e) { pinnedSlots = []; }
+    }
+    var constraintMeta = {};
+    if (t.constraintMetaJson) {
+      try { constraintMeta = JSON.parse(t.constraintMetaJson); } catch (e) { constraintMeta = {}; }
+    }
     return {
       id: String(t.id),
       name: String(t.name),
@@ -1504,6 +1512,10 @@ function loadFullState_(ss) {
       extraSportsHours: Number(t.extraSportsHours) || 0,
       gradePlan: gradePlan,
       unavailableSlots: unavail,
+      pinnedSlots: Array.isArray(pinnedSlots) ? pinnedSlots : [],
+      constraintMeta: (constraintMeta && typeof constraintMeta === 'object') ? constraintMeta : {},
+      constraintMemo: String(t.constraintMemo || ''),
+      constraintMemoAt: String(t.constraintMemoAt || ''),
       isActive: t.isActive !== false && t.isActive !== 'FALSE'
     };
   });
@@ -1729,7 +1741,9 @@ function writeTeachers_(ss, list) {
       JSON.stringify(t.unavailableSlots || []), t.isActive !== false,
       t.homeroomClassId || '', Number(t.extraCreativeHours) || 0,
       Number(t.extraSportsHours) || 0, t.gradePlan ? JSON.stringify(t.gradePlan) : '',
-      JSON.stringify(t.subjects || []), Boolean(t.isSportsTeacher)
+      JSON.stringify(t.subjects || []), Boolean(t.isSportsTeacher),
+      JSON.stringify(t.pinnedSlots || []), JSON.stringify(t.constraintMeta || {}),
+      String(t.constraintMemo || ''), String(t.constraintMemoAt || '')
     ];
   }));
 }

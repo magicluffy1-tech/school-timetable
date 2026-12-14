@@ -121,7 +121,12 @@ const snapJson = g.ss.getSheetByName('스냅샷').getDataRange().getValues().sli
 check('12만 자 스냅샷 분할 저장·복원', snapOk && snapJson === JSON.stringify(big));
 
 // 8. 신규 SPEC 교사 다중 과목(subjects)·스클담당(isSportsTeacher) 및 ⑤ 컬렉션 키 4종 왕복
-const multiT = { id: 'T_MULTI', name: '김사회', subject: '사회, 역사', subjects: ['사회', '역사'], isSportsTeacher: true, maxHours: 14, unavailableSlots: ['금'] };
+const multiT = {
+  id: 'T_MULTI', name: '김사회', subject: '사회, 역사', subjects: ['사회', '역사'], isSportsTeacher: true, maxHours: 14, unavailableSlots: ['금'],
+  pinnedSlots: [{ day: '월', period: 4, classId: '2-1', subject: '사회' }],
+  constraintMeta: { '월-4': { t: 'noMove', at: '2026-12-14T02:00:00.000Z', by: '관리자' } },
+  constraintMemo: '화요일 오전 불가', constraintMemoAt: '2026-12-14T02:00:00.000Z'
+};
 run('다중과목·스클담당 교사 저장', ADMIN, {
   action: 'saveMasterData',
   masterPayload: {
@@ -143,6 +148,21 @@ v = view();
 const savedMulti = (v.teachers || []).find(t => t.id === 'T_MULTI');
 check('다중과목 배열(subjects) 시트 왕복', Boolean(savedMulti && Array.isArray(savedMulti.subjects) && savedMulti.subjects.length === 2 && savedMulti.subjects[1] === '역사'));
 check('스클담당(isSportsTeacher) 시트 왕복', Boolean(savedMulti && savedMulti.isSportsTeacher === true));
+check('고정수업(pinnedSlots) 시트 왕복', Boolean(savedMulti && Array.isArray(savedMulti.pinnedSlots) && savedMulti.pinnedSlots.length === 1 && savedMulti.pinnedSlots[0].classId === '2-1'));
+check('제약메타(constraintMeta) 시트 왕복', Boolean(savedMulti && savedMulti.constraintMeta && savedMulti.constraintMeta['월-4'] && savedMulti.constraintMeta['월-4'].t === 'noMove'));
+check('제약메모(constraintMemo) 시트 왕복', Boolean(savedMulti && savedMulti.constraintMemo === '화요일 오전 불가' && savedMulti.constraintMemoAt));
+
+// 구 12열 교사 시트(새 열 4개 없음) 읽기 호환성 확인
+const tSheetOld = g.ss.getSheetByName('교사');
+tSheetOld.clearContents();
+tSheetOld.getRange(1, 1, 2, 12).setValues([
+  ['id', 'name', 'subject', 'maxHours', 'unavailableSlots', 'isActive', 'homeroomClassId', 'extraCreativeHours', 'extraSportsHours', 'gradePlanJson', 'subjectsJson', 'isSportsTeacher'],
+  ['T_OLD', '구교사', '국어', 16, '["화"]', true, '', 0, 0, '', '["국어"]', false]
+]);
+const vOld = view();
+const savedOld = (vOld.teachers || []).find(t => t.id === 'T_OLD');
+check('구 12열 교사 시트 읽기 호환(pinnedSlots/constraintMeta 기본값)', Boolean(savedOld && Array.isArray(savedOld.pinnedSlots) && savedOld.pinnedSlots.length === 0 && typeof savedOld.constraintMeta === 'object'));
+
 check('신규 컬렉션 teacherSubmissionStatus 왕복', Boolean(v.teacherSubmissionStatus && v.teacherSubmissionStatus.T01 && v.teacherSubmissionStatus.T01.status === 'modified'));
 check('신규 컬렉션 adminNegotiationSelections 왕복', Boolean(v.adminNegotiationSelections && v.adminNegotiationSelections.A101 === 'T01'));
 

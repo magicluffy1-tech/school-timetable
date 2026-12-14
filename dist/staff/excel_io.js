@@ -596,7 +596,21 @@
         teacher.subjects = subjArr;
         teacher.subject = subjArr.join('/') || rowSubject;
         if (homeroomClassId) teacher.homeroomClassId = homeroomClassId;
-        if (unavail.length > 0) {
+        var TC_ref1 = (typeof window !== 'undefined' && window.TC) || (typeof require === 'function' ? require('./tc.js') : null);
+        if (row['기준일시'] && TC_ref1) {
+          var inc1 = TC_ref1.snapshotToIncoming(teacher, {
+            unavail: unavail,
+            pins: [],
+            at: String(row['기준일시']).trim(),
+            by: '엑셀업로드'
+          });
+          var m1 = TC_ref1.mergeConstraints([teacher], [inc1], { mode: 'latest' });
+          if (m1.teachers && m1.teachers[0]) {
+            teacher.unavailableSlots = m1.teachers[0].unavailableSlots;
+            teacher.pinnedSlots = m1.teachers[0].pinnedSlots;
+            teacher.constraintMeta = m1.teachers[0].constraintMeta;
+          }
+        } else if (unavail.length > 0) {
           var mergedUnavail = (teacher.unavailableSlots || []).slice();
           unavail.forEach(function (u) { if (mergedUnavail.indexOf(u) === -1) mergedUnavail.push(u); });
           teacher.unavailableSlots = mergedUnavail;
@@ -1933,14 +1947,19 @@
     ];
 
     // 시트 4: 근무 조건
+    var pinStr = Array.isArray(teacher.pinnedSlots) && teacher.pinnedSlots.length
+      ? teacher.pinnedSlots.map(function (p) { return p.day + '-' + p.period + ':' + (p.classId || '') + ' ' + (p.subject || ''); }).join(', ')
+      : '';
     var condRows = [
       ['항목', '값'],
       ['교사ID', teacher.id],
       ['교사명', teacher.name],
       ['출강불가(요일/교시)', Array.isArray(teacher.unavailableSlots) ? teacher.unavailableSlots.join(', ') : ''],
+      ['이동금지(요일-교시:학급 과목, 쉼표 구분)', pinStr],
       ['하루최대시수', (state.settings && state.settings.dailyMaxTeacherHours) || 5],
       ['담임학급', teacher.homeroomClassId || ''],
-      ['비고', '']
+      ['비고', teacher.constraintMemo || ''],
+      ['기준일시', new Date().toISOString()]
     ];
 
     // 시트 5: 내 시수 (SUMIF 실시간 계산)
@@ -2098,34 +2117,78 @@
       }
 
       var unavail = (condMap['출강불가(요일/교시)'] || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      var rawPinsStr = condMap['이동금지(요일-교시:학급 과목, 쉼표 구분)'] || condMap['이동금지'] || '';
+      var parsedPins = [];
+      String(rawPinsStr).split(',').map(function (s) { return s.trim(); }).filter(Boolean).forEach(function (tok) {
+        var pm = /^([월화수목금])-(\d+)\s*:\s*(.*)$/.exec(tok);
+        if (!pm) return;
+        var rest = pm[3].trim().split(/\s+/);
+        parsedPins.push({ day: pm[1], period: Number(pm[2]), classId: rest[0] || '', subject: rest.slice(1).join(' ') || '' });
+      });
       var dailyMax = Number(condMap['하루최대시수']) || 5;
       var homeroom = condMap['담임학급'] || '';
       var clubName = condMap['동아리명'] || '';
       var note = condMap['비고'] || '';
+      var baseAt = condMap['기준일시'] || '';
 
       var diffs = [];
-      var prevUnavail = Array.isArray(tObj.unavailableSlots) ? tObj.unavailableSlots : [];
-      unavail.forEach(function (u) {
-        if (prevUnavail.indexOf(u) === -1) diffs.push('출강 불가 ' + u + ' 추가');
-      });
+      var TC_ref5 = (typeof window !== 'undefined' && window.TC) || (typeof require === 'function' ? require('./tc.js') : null);
+      if (baseAt && TC_ref5) {
+        var mergeMode5 = (state && state.settings && state.settings.constraintMergeMode) || 'latest';
+        var inc5 = TC_ref5.snapshotToIncoming(tObj, {
+          unavail: unavail,
+          pins: parsedPins,
+          memo: note,
+          at: new Date().toISOString(),
+          by: wb.fileName
+        });
+        // 파일 내보낸 기준일시(baseAt)와 현재 관리자 수정시각(at) 비교: 내보낸 뒤 관리자가 수정한 칸은 관리자 at가 더 늦으므로 유지됨
+        Object.keys(inc5.slots).forEach(function (k) {
+          var prevMeta = tObj.constraintMeta && tObj.constraintMeta[k];
+          if (prevMeta && prevMeta.at && prevMeta.at > baseAt) {
+            inc5.slots[k].at = baseAt; // 관리자 수정이 더 최신
+          }
+        });
+        var m5 = TC_ref5.mergeConstraints([tObj], [inc5], { mode: mergeMode5 });
+        if (m5.teachers && m5.teachers[0]) {
+          tObj.unavailableSlots = m5.teachers[0].unavailableSlots;
+          tObj.pinnedSlots = m5.teachers[0].pinnedSlots;
+          tObj.constraintMeta = m5.teachers[0].constraintMeta;
+          tObj.constraintMemo = m5.teachers[0].constraintMemo;
+          tObj.constraintMemoAt = m5.teachers[0].constraintMemoAt;
+        }
+        (m5.changes || []).forEach(function (c) {
+          if (c.to === 'free') diffs.push('출강 불가 ' + c.key + ' 해제');
+          else if (c.to === 'noAssign') diffs.push('출강 불가 ' + c.key + ' 추가');
+          else if (c.to === 'noMove') diffs.push('이동금지 ' + c.key + ' 추가');
+        });
+      } else {
+        if (!baseAt) legacyWarnings.push(wb.fileName + ': 예전 양식(기준일시 없음) — 다시 받아서 작성 필요');
+        var prevUnavail = Array.isArray(tObj.unavailableSlots) ? tObj.unavailableSlots : [];
+        unavail.forEach(function (u) {
+          if (prevUnavail.indexOf(u) === -1) diffs.push('출강 불가 ' + u + ' 추가');
+        });
+        var merged5 = prevUnavail.slice();
+        unavail.forEach(function (u) { if (merged5.indexOf(u) === -1) merged5.push(u); });
+        tObj.unavailableSlots = merged5;
+      }
       if (homeroom && homeroom !== (tObj.homeroomClassId || '')) {
         diffs.push('담임 ' + homeroom + ' 변경');
       }
 
-      tObj.unavailableSlots = unavail;
       tObj.dailyMaxHours = dailyMax;
       if (homeroom) tObj.homeroomClassId = homeroom;
       if (clubName) tObj.clubName = clubName;
 
       teacherRequests = teacherRequests.filter(function (rq) { return rq.teacherId !== tObj.id; });
-      if (unavail.length > 0) {
+      if ((tObj.unavailableSlots || []).length > 0) {
         teacherRequests.push({
           id: 'REQ_' + tObj.id + '_UNAVAIL',
           teacherId: tObj.id,
           kind: 'unavailable',
-          detail: { slots: unavail },
+          detail: { slots: tObj.unavailableSlots },
           priority: 'required',
-          note: unavail.join(', ') + ' 출강 불가',
+          note: tObj.unavailableSlots.join(', ') + ' 출강 불가',
           submittedAt: new Date().toISOString()
         });
       }
