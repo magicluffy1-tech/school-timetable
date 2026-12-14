@@ -73,32 +73,16 @@ def build_gas():
 
 
 def build_root_index():
+    # 첫 주소는 교사용으로 바로 보낸다. 학생에게는 student/ 주소만 따로 안내한다.
     html = """<!doctype html>
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>학교 시간표 시스템</title>
-  <style>
-    body { font-family: "Pretendard", "Noto Sans KR", sans-serif; margin: 0; background: #F5F7FA; color: #1E293B; display: flex; min-height: 100vh; align-items: center; justify-content: center; }
-    .box { background: #fff; border: 1px solid #DCE3EE; border-radius: 16px; padding: 32px 28px; max-width: 440px; width: 90%; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06); text-align: center; }
-    h1 { margin: 0 0 8px; font-size: 1.4rem; }
-    p { margin: 0 0 24px; color: #64748B; font-size: 0.94rem; }
-    .links { display: flex; flex-direction: column; gap: 12px; }
-    a { display: block; padding: 14px 18px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 1rem; }
-    .primary { background: #2563EB; color: #fff; }
-    .secondary { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
-  </style>
+  <meta http-equiv="refresh" content="0; url=./staff/index.html" />
+  <title>학교 시간표 (교사용)</title>
 </head>
 <body>
-  <div class="box">
-    <h1>학교 시간표 관리 시스템</h1>
-    <p>접속할 화면을 선택하세요.</p>
-    <div class="links">
-      <a class="primary" href="./staff/index.html">교사 · 관리자용 앱 열기</a>
-      <a class="secondary" href="./student/index.html">학생용 시간표 열기</a>
-    </div>
-  </div>
+  <p><a href="./staff/index.html">교사용 시간표로 이동</a></p>
 </body>
 </html>
 """

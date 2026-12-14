@@ -1470,6 +1470,9 @@ function loadFullState_(ss) {
     }
     st.settings[r.key] = raw;
   });
+  // 학교 이름은 스크립트 속성 SCHOOL_NAME을 우선한다 (없으면 샘플 이름이 그대로 보였음)
+  var schoolName = getProp_('SCHOOL_NAME');
+  if (schoolName) st.settings.schoolName = schoolName;
 
   st.teachers = readSheetRows_(ss, '교사').map(function (t) {
     var unavail = t.unavailableSlots;
