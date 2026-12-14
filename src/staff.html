@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>교사·관리자용 시간표 관리</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">시간표</span><span class="brand-sub">교사용</span>
+      <span id="current-user-badge" class="badge badge-primary">로딩 중</span>
+    </div>
+    <div class="controls-row">
+      <div id="demo-user-box" class="controls-row hidden">
+        <label for="demo-user-select" class="muted">시연 계정</label>
+        <select id="demo-user-select" class="select"></select>
+      </div>
+      <div id="gis-auth-box" class="controls-row hidden">
+        <div id="gis-signin-btn"></div>
+      </div>
+      <button id="btn-download-snapshot" class="btn btn-sm">학생용 내보내기</button>
+      <button id="btn-staff-refresh" class="btn btn-sm btn-primary">새로고침</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="timetable">시간표</button>
+      <button class="tab-btn" data-tab="dashboard">결보강·교체</button>
+      <button class="tab-btn" data-tab="review">교사별 검토</button>
+      <button class="tab-btn admin-only hidden" data-tab="wizard" data-admin-only="true">시간표 생성</button>
+      <button class="tab-btn admin-only hidden" data-tab="admin" data-admin-only="true">관리</button>
+    </nav>
+
+    <!-- 탭 1: 주간 시간표 (기본 시작 화면 · 셀 클릭 직관적 교체 지원) -->
+    <section id="panel-timetable" class="tab-panel">
+      <div class="card">
+        <div class="tt-head">
+          <h2 id="staff-timetable-title" class="card-title">내 시간표</h2>
+          <div class="controls-row">
+            <div class="view-toggle" role="group" aria-label="보기 방식">
+              <button type="button" data-staff-view="day">일일</button>
+              <button type="button" data-staff-view="week">주간</button>
+            </div>
+            <div class="seg" role="group" aria-label="누구의 시간표">
+              <button id="btn-view-my-timetable" class="btn btn-sm btn-primary">내 시간표</button>
+              <button id="btn-view-class-timetable" class="btn btn-sm btn-secondary">학급 보기</button>
+            </div>
+            <span id="staff-class-select-wrap" class="controls-row hidden">
+              <label for="staff-class-select" class="muted">학급</label>
+              <select id="staff-class-select" class="select"></select>
+            </span>
+          </div>
+        </div>
+        <div class="tt-sub">
+          <div class="seg" role="group" aria-label="주 고르기">
+            <button class="btn btn-sm" data-week-jump="0">이번 주</button>
+            <button class="btn btn-sm" data-week-jump="1">다음 주</button>
+            <button class="btn btn-sm" data-week-jump="2">2주 뒤</button>
+            <button class="btn btn-sm" data-week-jump="3">3주 뒤</button>
+          </div>
+          <div id="staff-week-label" class="week-label"></div>
+          <div id="staff-legend" class="tt-legend"></div>
+        </div>
+        <div id="staff-today-strip" class="today-strip hidden"></div>
+        <div class="swap-bar">
+          <span id="swap-guide-text" class="muted">바꿀 수업을 누르면 교체할 수 있는 시간이 색으로 표시됩니다.</span>
+          <button id="btn-filter-sameday" class="btn btn-sm">당일 교체만 보기: OFF</button>
+          <button id="btn-clear-swap-pick" class="btn btn-sm hidden">선택 취소</button>
+        </div>
+        <div id="staff-day-tabs" class="day-tabs hidden" role="tablist"></div>
+        <div class="table-wrap">
+          <table class="timetable">
+            <thead><tr id="staff-timetable-head"></tr></thead>
+            <tbody id="staff-timetable-body"></tbody>
+          </table>
+        </div>
+
+        <div id="swap-4week-panel" class="hidden" style="margin-top:16px; padding:12px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc;">
+          <div class="controls-row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div>
+              <strong>4주 범위 교체 가능 후보 (오늘 ~ +27일)</strong>
+              <span id="swap-4week-count" class="muted" style="margin-left:8px;"></span>
+            </div>
+            <div class="controls-row" style="gap:10px; font-size:13px;">
+              <label><input id="chk-4w-sameweek" type="checkbox" /> 같은 주만</label>
+              <label><input id="chk-4w-nowarn" type="checkbox" /> 경고 없는 것만</label>
+              <select id="sel-4w-sort" class="select">
+                <option value="date">가까운 날짜순</option>
+                <option value="warn">경고 적은 순</option>
+              </select>
+            </div>
+          </div>
+          <div id="swap-4week-groups"></div>
+          <div id="sub-4week-box" style="margin-top:10px; font-size:13px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 2: 결보강 대시보드 -->
+    <section id="panel-dashboard" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">새 신청</h2>
+          </div>
+          <form id="change-request-form">
+            <div class="grid-2">
+              <div class="form-group">
+                <label>변경 유형</label>
+                <select id="req-type" class="select">
+                  <option value="swap">수업 교체 (서로 시간 맞바꾸기)</option>
+                  <option value="sub">보강 (다른 교사가 대신 수업)</option>
+                  <option value="study">자습 (다른 교사가 감독)</option>
+                  <option value="pull">수업 당김</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>사유 구분</label>
+                <select id="req-reason-type" class="select">
+                  <option value="swap">교과 협의</option>
+                  <option value="trip">출장</option>
+                  <option value="leave">병가/연가</option>
+                  <option value="event">학교 행사</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label>신청 교사</label>
+                <select id="req-requester" class="select"></select>
+              </div>
+              <div class="form-group">
+                <label>상대/보강/감독 교사</label>
+                <select id="req-partner" class="select"></select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label>대상 학급</label>
+                <select id="req-class" class="select"></select>
+              </div>
+              <div class="form-group">
+                <label>대상 날짜 / 교시</label>
+                <div class="controls-row">
+                  <input id="req-date" type="date" class="input" required />
+                  <select id="req-period" class="select">
+                    <option value="1">1교시</option>
+                    <option value="2">2교시</option>
+                    <option value="3">3교시</option>
+                    <option value="4">4교시</option>
+                    <option value="5">5교시</option>
+                    <option value="6">6교시</option>
+                    <option value="7">7교시</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div id="swap-target-box" class="form-group">
+              <label>맞교환 대상 날짜 / 교시 (수업 교체 시)</label>
+              <div class="controls-row">
+                <input id="req-swap-date" type="date" class="input" />
+                <select id="req-swap-period" class="select">
+                  <option value="1">1교시</option>
+                  <option value="2" selected>2교시</option>
+                  <option value="3">3교시</option>
+                  <option value="4">4교시</option>
+                  <option value="5">5교시</option>
+                  <option value="6">6교시</option>
+                  <option value="7">7교시</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>구체적 사유</label>
+              <input id="req-reason" type="text" class="input" placeholder="예: 교육청 연수 출장" />
+            </div>
+
+            <button type="submit" class="btn btn-primary">변경 신청 등록</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">신청 목록</h2>
+            <button id="btn-batch-approve" class="btn btn-sm btn-success">승인대기 일괄 반영</button>
+          </div>
+          <div id="changes-filter" class="filter-chips" role="group" aria-label="목록 거르기"></div>
+          <div id="changes-list" class="change-list"></div>
+        </div>
+      </div>
+
+      <div id="dayoff-card" class="card" style="margin-top:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">하루 전체 결강 신청 (출장·연가·병가)</h2>
+            <span class="muted">그날 내 수업을 한 번에 불러와 교시마다 보강·자습 감독 교사를 정해 한꺼번에 신청합니다.</span>
+          </div>
+        </div>
+        <div class="controls-row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <label class="muted" for="dayoff-teacher">결강 교사</label>
+          <select id="dayoff-teacher" class="select"></select>
+          <label class="muted" for="dayoff-date">날짜</label>
+          <input id="dayoff-date" type="date" class="input" />
+          <label class="muted" for="dayoff-reason-type">사유 구분</label>
+          <select id="dayoff-reason-type" class="select">
+            <option value="trip">출장</option>
+            <option value="leave">병가/연가</option>
+            <option value="event">학교 행사</option>
+          </select>
+          <input id="dayoff-reason" type="text" class="input" placeholder="예: 교육청 연수 출장" style="min-width:200px;" />
+          <button type="button" id="btn-dayoff-load" class="btn btn-sm btn-primary">그날 수업 불러오기</button>
+        </div>
+        <div id="dayoff-msg" class="muted" style="font-size:0.9rem;"></div>
+        <div class="table-wrap">
+          <table class="timetable dayoff-table hidden" id="dayoff-table">
+            <thead><tr><th>교시</th><th>학급</th><th>과목</th><th>처리</th><th>맡을 교사 (추천 순)</th></tr></thead>
+            <tbody id="dayoff-rows"></tbody>
+          </table>
+        </div>
+        <div class="controls-row hidden" id="dayoff-actions" style="justify-content:flex-end;gap:8px;margin-top:10px;">
+          <button type="button" id="btn-dayoff-clear" class="btn btn-sm">취소</button>
+          <button type="button" id="btn-dayoff-submit" class="btn btn-sm btn-primary">모두 신청</button>
+        </div>
+      </div>
+
+      <div id="hour-adjust-helper-card" class="card" style="margin-top:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">시수 조정 도우미 (17주 고정 편제 과부족 맞추기)</h2>
+            <span class="muted">7단계에서 선택한 배분안의 +과다 / -부족 시수와 누적 '시수 조정' 이력을 비교해 안내합니다.</span>
+          </div>
+          <select id="adjust-grade-select" class="select">
+            <option value="1-1">1학년 1학기</option>
+            <option value="2-1" selected>2학년 1학기</option>
+            <option value="3-1">3학년 1학기</option>
+          </select>
+        </div>
+        <div id="hour-adjust-body" class="muted">7단계에서 고정 배분안을 선택하면 과목별 남은 시수 조정(+/-)이 여기에 표시됩니다.</div>
+      </div>
+    </section>
+
+    <!-- 탭 2-5: 학기 준비 - 교육과정 편제 입력 및 검증 (관리자 전용, F1) -->
+    <section id="panel-curriculum" class="tab-panel hidden">
+      <div id="curriculum-step1-card" class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">학기 준비 1단계: 교육과정 편제 입력 &amp; 검증</h2>
+            <span class="muted">편제표(학생 1명=1학급 기준)를 <strong>한글(.hwpx)</strong> · CSV · 엑셀(.xlsx)로 올리거나, 한글·엑셀 표를 복사해 붙여넣은 뒤 검증·저장하세요.</span>
+          </div>
+          <div class="controls-row">
+            <button id="btn-download-curriculum-template" class="btn btn-sm">편제 양식(.xlsx) 다운로드</button>
+            <label for="input-upload-curriculum" class="btn btn-sm btn-warn" style="margin:0;">한글(.hwpx) / CSV / 엑셀 업로드</label>
+            <input id="input-upload-curriculum" type="file" accept=".hwpx,.csv,.xlsx,.tsv,.txt" class="hidden" />
+            <button id="btn-save-curriculum" class="btn btn-primary">검증된 편제 저장 (시트 반영)</button>
+            <button id="btn-apply-curriculum-to-master" class="btn btn-success">검증 완료 → 기초자료로 반영</button>
+          </div>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label for="curriculum-paste-input" class="muted" style="display:block; margin-bottom:6px;">
+            한글·엑셀 표 복사 → 붙여넣기 (첫 줄에 <code>학년, 학기, 구분, 과목, 학기시수, 주당시수, 담당교과, 비고</code> 포함)
+          </label>
+          <textarea id="curriculum-paste-input" class="input" rows="5" style="width:100%; font-family:monospace; font-size:12px;" placeholder="한글 또는 엑셀에서 편제표 전체(헤더 포함)를 복사해 여기에 붙여넣고 [붙여넣기 파싱 및 검증]을 누르세요."></textarea>
+          <div class="controls-row" style="margin-top:8px;">
+            <button id="btn-parse-curriculum-paste" class="btn btn-sm btn-success">붙여넣기 파싱 및 검증</button>
+            <span id="curriculum-status-badge" class="muted">저장된 편제: 0건</span>
+          </div>
+        </div>
+
+        <h3 style="margin:14px 0 8px;">1) 학년·학기별 편제 검증 요약 (기준: 학기 561시간 · 주당 33시간)</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="timetable">
+            <thead>
+              <tr>
+                <th>학년</th>
+                <th>학기</th>
+                <th>이수 과목 수</th>
+                <th>학기 시수 합계</th>
+                <th>주당 시수 합계</th>
+                <th>17 비배수 경고</th>
+                <th>검증 결과</th>
+              </tr>
+            </thead>
+            <tbody id="curriculum-summary-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="curriculum-audit-errors-box" class="hidden" style="margin-bottom:14px; padding:12px; border:1px solid #ef4444; background:#fef2f2; border-radius:8px;">
+          <strong style="color:#991b1b;">편제 표 검산 불일치 (읽기 오류 확인 필요)</strong>
+          <ul id="curriculum-audit-errors-list" style="margin:8px 0 0 18px; font-size:13px; color:#991b1b;"></ul>
+        </div>
+
+        <div id="curriculum-warnings-box" class="hidden" style="margin-bottom:14px; padding:12px; border:1px solid #f59e0b; background:#fffbeb; border-radius:8px;">
+          <strong style="color:#92400e;">기간별 시간표 필요 안내 (17로 나누어떨어지지 않는 정상 편제 항목)</strong>
+          <ul id="curriculum-warnings-list" style="margin:8px 0 0 18px; font-size:13px; color:#78350f;"></ul>
+        </div>
+
+        <div id="curriculum-colmap-box" class="hidden" style="margin-bottom:14px; padding:10px; border:1px solid #cbd5e1; background:#f8fafc; border-radius:8px;">
+          <strong style="font-size:13px;">열 매핑 결과 (칸 번호 → 학년·학기)</strong>
+          <div class="table-wrap" style="margin-top:6px;">
+            <table class="timetable" style="font-size:12px;">
+              <thead><tr id="curriculum-colmap-head"></tr></thead>
+              <tbody><tr id="curriculum-colmap-body"></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <h3 style="margin:14px 0 8px;">2) 읽은 결과 미리보기 표 (저장 전 직접 수정 가능)</h3>
+        <div class="table-wrap" style="max-height:360px; overflow:auto;">
+          <table class="timetable">
+            <thead>
+              <tr>
+                <th>학년</th>
+                <th>학기</th>
+                <th>구분</th>
+                <th>과목</th>
+                <th>학기시수</th>
+                <th>주당시수(자동)</th>
+                <th>담당교과</th>
+                <th>비고</th>
+                <th>삭제</th>
+              </tr>
+            </thead>
+            <tbody id="curriculum-preview-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- F2: 학급 수 입력 · 특별실 설정 · 수요 계산 -->
+      <div id="curriculum-step2-card" class="card" style="margin-top:16px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">학기 준비 2단계: 학년별 학급 수 · 특별실 설정 &amp; 교과별 수요 계산</h2>
+            <span class="muted">편제 주당 시수 × 학년별 학급 수로 학교 전체 수업량과 필요 교사 수, 특별실 수용 한도를 자동 계산합니다.</span>
+          </div>
+          <div class="controls-row">
+            <button id="btn-save-class-counts" class="btn btn-primary">학급 수 · 특별실 설정 저장</button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:14px;">
+          <div style="padding:10px; border:1px solid #e5e7eb; border-radius:8px;">
+            <strong>학년별 학급 수 &amp; 기준 시수</strong>
+            <div class="controls-row" style="margin-top:8px; flex-wrap:wrap; gap:10px;">
+              <label>1학년 <input id="f2-cls-1" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />반</label>
+              <label>2학년 <input id="f2-cls-2" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />반</label>
+              <label>3학년 <input id="f2-cls-3" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />반</label>
+              <label>교사 1인 기준 시수 <input id="f2-teacher-max-hours" type="number" min="1" max="33" class="input" style="width:64px;" value="18" /></label>
+            </div>
+          </div>
+          <div style="padding:10px; border:1px solid #e5e7eb; border-radius:8px;">
+            <strong>특별실 동시 수용 학급 수 (초기값: 체육 3 · 음악 1 · 미술 1 · 과학 2 · 컴퓨터 1)</strong>
+            <div class="controls-row" style="margin-top:8px; flex-wrap:wrap; gap:8px;">
+              <label>체육 <input id="f2-room-pe" type="number" min="0" max="10" class="input" style="width:54px;" value="3" /></label>
+              <label>음악 <input id="f2-room-music" type="number" min="0" max="10" class="input" style="width:54px;" value="1" /></label>
+              <label>미술 <input id="f2-room-art" type="number" min="0" max="10" class="input" style="width:54px;" value="1" /></label>
+              <label>과학 <input id="f2-room-sci" type="number" min="0" max="10" class="input" style="width:54px;" value="2" /></label>
+              <label>컴퓨터 <input id="f2-room-com" type="number" min="0" max="10" class="input" style="width:54px;" value="1" /></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls-row" style="margin-bottom:10px;">
+          <label>조회 학기:
+            <select id="f2-demand-semester" class="select">
+              <option value="1">1학기</option>
+              <option value="2">2학기</option>
+            </select>
+          </label>
+              <label>조회 학년:
+                <select id="f2-demand-grade" class="select">
+                  <option value="all">전체 학년 합계</option>
+                  <option value="1">1학년만</option>
+                  <option value="2">2학년만</option>
+                  <option value="3">3학년만</option>
+                </select>
+              </label>
+              <label>주제선택 운영 형태:
+                <select id="f2-subject-choice-mode" class="select">
+                  <option value="class_fixed">반 단위 고정(기본)</option>
+                  <option value="grade_sync">학년 동시 이동수업(예정)</option>
+                </select>
+              </label>
+              <span id="f2-demand-total-badge" class="badge">총 수요: 0시간 · 필요 교사: 0명</span>
+        </div>
+
+        <div id="f2-class-sync-warnings" class="hidden" style="margin-bottom:10px; padding:10px; border:1px solid #f59e0b; background:#fffbeb; border-radius:8px; font-size:13px;"></div>
+        <div id="f2-special-room-warnings" class="hidden" style="margin-bottom:10px; padding:10px; border:1px solid #ef4444; background:#fef2f2; border-radius:8px; font-size:13px; color:#991b1b;"></div>
+
+        <div class="table-wrap" style="max-height:340px; overflow:auto;">
+          <table class="timetable">
+            <thead>
+              <tr>
+                <th>구분</th>
+                <th>과목</th>
+                <th>담당교과</th>
+                <th>주당 총 수요(시수)</th>
+                <th>필요 교사 수</th>
+              </tr>
+            </thead>
+            <tbody id="f2-demand-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 3: 기초자료 관리 (관리자 전용) -->
+    <section id="panel-master" class="tab-panel hidden">
+      <!-- 학교 총량 검증 3단계 & 사전 실현 가능성 카드 -->
+      <div id="total-volume-card" class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">학교 총량 검증 (33 × 학급 수 = 교사 시수 합) &amp; 실현 가능성 검사</h2>
+            <span class="muted">① 학급 기준(33/561) → ② 배정 완결성(미배정 0·중복 0) → ③ 총량 등식을 통과해야 ⑦ 기초자료 확정이 열립니다.</span>
+          </div>
+          <span id="total-volume-badge" class="badge">검증 대기</span>
+        </div>
+        <div id="total-volume-summary" style="font-size:13px; margin-bottom:8px;"></div>
+        <div id="total-volume-causes" class="hidden" style="padding:8px 10px; border:1px solid #ef4444; background:#fef2f2; border-radius:6px; font-size:12px; color:#991b1b; margin-bottom:6px;"></div>
+        <div id="total-volume-explained" class="hidden" style="padding:8px 10px; border:1px solid #16a34a; background:#f0fdf4; border-radius:6px; font-size:12px; color:#166534; margin-bottom:6px;"></div>
+        <div id="feasibility-warnings" class="hidden" style="padding:8px 10px; border:1px solid #f59e0b; background:#fffbeb; border-radius:6px; font-size:12px; color:#92400e;"></div>
+      </div>
+
+      <div id="master-sec-upload" class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">시간표 기초자료 관리 (교사 · 주당 시수 · 2연강 블록 · 필수 배정/배제)</h2>
+            <span class="muted">공용 빈 양식(.xlsx)을 채워 올리면 기존 교사·수업배정·기초시간표를 모두 삭제하고 새로 교체합니다. 개별 회신은 누적 올리기를 사용하세요.</span>
+          </div>
+          <div class="controls-row" style="flex-wrap:wrap; gap:6px;">
+            <button id="btn-download-assign-teacher-xlsx" class="btn btn-sm btn-secondary">편제 배정표(.xlsx) 다운로드</button>
+            <label for="input-upload-assign-teacher-xlsx" class="btn btn-sm btn-secondary" style="margin:0;">편제 배정표(.xlsx) 올리기</label>
+            <input id="input-upload-assign-teacher-xlsx" type="file" accept=".xlsx,.csv" class="hidden" />
+            <button id="btn-download-3sheet-zip" class="btn btn-sm btn-secondary">교사별 3시트(.zip) 다운로드</button>
+            <label for="input-upload-3sheet-files" class="btn btn-sm btn-secondary" style="margin:0;">3시트 파일 통합 올리기</label>
+            <input id="input-upload-3sheet-files" type="file" accept=".xlsx" multiple class="hidden" />
+            <button id="btn-download-teachers-zip" class="btn btn-sm btn-secondary">등록교사 개별 양식(.zip)</button>
+            <label for="input-upload-excel" class="btn btn-sm btn-secondary" style="margin:0;">개별 회신 올리기 (누적)</label>
+            <input id="input-upload-excel" type="file" accept=".xlsx,.csv" multiple class="hidden" />
+            <div class="more-menu-wrap">
+              <button type="button" id="btn-master-more" class="btn btn-sm">더보기 ⋯</button>
+              <div id="master-more-dropdown" class="more-dropdown hidden">
+                <button type="button" id="btn-download-blank-form">공용 빈 양식(.xlsx) 다운로드</button>
+                <label for="input-upload-excel-replace" class="danger-item">공용 양식 올리기 (기존 삭제·전체 교체)</label>
+              </div>
+            </div>
+            <input id="input-upload-excel-replace" type="file" accept=".xlsx,.csv" multiple class="hidden" />
+            <button id="btn-save-master" class="btn btn-primary">기초자료 저장</button>
+          </div>
+        </div>
+        <div id="school-subjects-legend" style="margin-bottom:12px;padding:8px 12px;background:#f8fafc;border:1px solid #dfe4ec;border-radius:8px;font-size:0.8rem;"></div>
+        <datalist id="school-subjects-list"></datalist>
+      </div>
+
+      <div class="card">
+
+        <h3 style="font-size:0.95rem;margin:10px 0 8px;">0. 학교 규모 및 요일별 교시 수 설정 (학년별 주 33시수 기준)</h3>
+        <div id="scale-periods-box" style="margin-bottom:16px;padding:12px;background:#F4F7FC;border-radius:10px;display:flex;flex-direction:column;gap:10px;">
+          <div class="controls-row">
+            <label class="muted">1학년 학급수</label>
+            <input id="cfg-grade1-classes" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />
+            <label class="muted">2학년 학급수</label>
+            <input id="cfg-grade2-classes" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />
+            <label class="muted">3학년 학급수</label>
+            <input id="cfg-grade3-classes" type="number" min="0" max="20" class="input" style="width:64px;" value="1" />
+            <span id="school-scale-summary" class="muted"></span>
+          </div>
+          <div class="controls-row">
+            <span class="muted">요일별 운영 교시:</span>
+            <label>월 <select id="cfg-day-월" class="select" style="padding:2px 6px;"><option value="6">6교시</option><option value="7" selected>7교시</option></select></label>
+            <label>화 <select id="cfg-day-화" class="select" style="padding:2px 6px;"><option value="6">6교시</option><option value="7" selected>7교시</option></select></label>
+            <label>수 <select id="cfg-day-수" class="select" style="padding:2px 6px;"><option value="6" selected>6교시</option><option value="7">7교시</option></select></label>
+            <label>목 <select id="cfg-day-목" class="select" style="padding:2px 6px;"><option value="6">6교시</option><option value="7" selected>7교시</option></select></label>
+            <label>금 <select id="cfg-day-금" class="select" style="padding:2px 6px;"><option value="6" selected>6교시</option><option value="7">7교시</option></select></label>
+            <span id="weekly-hours-total-badge" class="badge badge-success">주간 총 33시수</span>
+            <button id="btn-apply-school-scale" class="btn btn-sm btn-primary">저장 후 다음</button>
+          </div>
+          <div id="grade-fixed-slots-box" style="margin-top:6px;padding:10px;background:#FFFFFF;border:1px solid #DCE3EE;border-radius:8px;"></div>
+        </div>
+
+        <div id="master-sec-teachers">
+        <div id="dup-teacher-merge-banner" class="hidden" style="margin-bottom:10px;padding:10px 14px;border-radius:8px;background:#FFFBEB;border:1px solid #F59E0B;color:#92400E;"></div>
+        <h3 style="font-size:0.95rem;margin:10px 0 8px;">1. 교사 명단 · 다중 담당과목 · 담임/스클 지정 <span id="master-submit-status" class="badge badge-muted">제출 0 / 0명</span></h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="timetable">
+            <thead>
+              <tr><th>교사명</th><th>담당과목 (다중)</th><th>담임 반</th><th>스클 담당</th><th>기준시수 (자동·내역)</th><th>출강 불가</th><th>제출/양식</th><th>관리</th></tr>
+            </thead>
+            <tbody id="master-teachers-body"></tbody>
+          </table>
+        </div>
+        <div class="controls-row" style="margin-bottom:14px;">
+          <input id="add-t-name" type="text" class="input" placeholder="교사명" style="width:110px;" />
+          <input id="add-t-subject" type="text" list="school-subjects-list" class="input" placeholder="담당과목(쉼표 구분)" style="width:150px;" />
+          <input id="add-t-unavail" type="text" class="input" placeholder="불가 요일/교시 (예: 금, 수-7)" style="width:190px;" />
+          <button id="btn-add-teacher" class="btn btn-sm">+ 교사 추가</button>
+        </div>
+        <div id="subject-teacher-count-box" style="margin-bottom:14px;"></div>
+        </div>
+
+        <div id="step4-demand-avg-card" class="card" style="box-shadow:none;border:1px solid #DCE3EE;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title" style="margin:0;">과목별 총 수요 · 평균 시수 · 교사별 예상 기준시수</h3>
+              <span class="muted">2단계에서 확정한 주당 정수 시수 기준입니다. 2명 이상 과목은 교사별 파일에 빈칸(선택)으로 배포합니다.</span>
+            </div>
+            <div class="controls-row" style="gap:8px;">
+              <label style="font-size:0.85rem;">제출 기한 <input id="cfg-submission-deadline" type="date" class="input" style="padding:3px 6px;" /></label>
+              <button id="btn-step4-zip" type="button" class="btn btn-primary">전체 교사 파일(.zip) 내려받기</button>
+            </div>
+          </div>
+          <div class="wizard-two-col">
+            <div class="wizard-col-box">
+              <h4 style="margin:0 0 8px;">과목별 총 수요 · 교사 수 · 평균 시수</h4>
+              <div class="table-wrap">
+                <table class="timetable">
+                  <thead><tr><th>과목</th><th>총 수요</th><th>교사 수</th><th>교사</th><th>평균 시수(참고)</th></tr></thead>
+                  <tbody id="step4-subject-avg-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="wizard-col-side">
+              <h4 style="margin:0 0 8px;">교사별 예상 기준시수 (평균 합) &amp; 개별 파일</h4>
+              <div class="table-wrap">
+                <table class="timetable">
+                  <thead><tr><th>교사명</th><th>예상 기준시수</th><th>내역</th><th>파일</th></tr></thead>
+                  <tbody id="step4-teacher-exp-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="step5-upload-roundtrip-card" class="card" style="box-shadow:none;border:1px solid #DCE3EE;margin-bottom:14px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title" style="margin:0;">교사 회신 파일 올리기 · 기본안 동의 &amp; 협의 결과 입력</h3>
+              <span class="muted">파일을 안 올린 교사는 <strong>기본안 동의</strong>로 처리됩니다. 2명 이상 과목은 협의 결과를 아래에서 선택하세요.</span>
+            </div>
+            <div class="controls-row" style="gap:8px;flex-wrap:wrap;">
+              <label for="input-step5-upload-files" class="btn btn-sm btn-secondary" style="margin:0;">교사 회신 파일 올리기(여러 개)</label>
+              <input id="input-step5-upload-files" type="file" accept=".xlsx" multiple class="hidden" />
+              <button id="btn-step5-proceed-default" type="button" class="btn btn-sm btn-primary">기본안대로 진행 ▶</button>
+            </div>
+          </div>
+          <div id="step5-validation-msg" class="hidden" style="margin-bottom:12px;padding:10px 12px;border-radius:8px;background:#C58A92;color:#17213A;font-weight:600;"></div>
+          <div class="wizard-two-col">
+            <div class="wizard-col-box">
+              <h4 style="margin:0 0 8px;">제출 현황 (기본안 대비 변경 요약)</h4>
+              <div class="table-wrap">
+                <table class="timetable">
+                  <thead><tr><th>교사</th><th>상태</th><th>바뀐 내용 요약</th></tr></thead>
+                  <tbody id="step5-status-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="wizard-col-side">
+              <h4 style="margin:0 0 8px;">2인 이상 과목 협의 결과 입력</h4>
+              <div class="table-wrap">
+                <table class="timetable">
+                  <thead><tr><th>과목 · 반</th><th>담당 교사 선택</th><th>상태</th></tr></thead>
+                  <tbody id="step5-negotiation-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="master-sec-assigns">
+        <!-- ⑥ 검토·수정: 위쪽 점검 카드 3칸만 보면 되도록 단순화. 아래 표들은 '세부 편집'으로 접어 둠 -->
+        <div id="step6-review-card" class="s6-card"></div>
+        <details id="step6-advanced" class="s6-advanced">
+        <summary>세부 편집 (필요할 때만) · 교사별 담당 반 한꺼번에 지정 · 수업배정 표 · 고정 배정 · 과목별 협의 요약</summary>
+        <div id="negotiation-summary-box" style="margin:10px 0 12px;"></div>
+        <div class="controls-row" style="justify-content:space-between;margin:10px 0 8px;">
+          <h3 style="font-size:0.95rem;margin:0;">교사별 담당 반 한꺼번에 지정</h3>
+          <button id="btn-save-assigns" type="button" class="btn btn-sm btn-secondary">배정 변경사항 저장</button>
+        </div>
+        <div class="controls-row" style="margin-bottom:8px;">
+          <span class="muted">반을 체크하면 그 반의 담당 과목 수업이 이 교사로 지정되고, 체크를 풀면 '미배정'으로 돌아갑니다. 시수는 ②단계 편제에서 정해지므로 바뀌지 않습니다.</span>
+          <button id="btn-apply-teacher-grade-hours" class="btn btn-sm btn-success">체크한 담당 반 반영</button>
+        </div>
+        <div id="master-overlap-warning" class="hidden" style="margin-bottom:8px;padding:8px 12px;background:#fef2f2;border:1px solid #dc2626;border-radius:8px;color:#991b1b;font-size:0.85rem;"></div>
+        <div id="master-class-review-box" style="margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid #dfe4ec;border-radius:8px;font-size:0.84rem;"></div>
+        <div class="table-wrap" style="margin-bottom:18px;">
+          <table class="timetable">
+            <thead>
+              <tr id="master-teacher-grade-head"></tr>
+            </thead>
+            <tbody id="master-teacher-grade-body"></tbody>
+          </table>
+        </div>
+
+        <h3 style="font-size:0.95rem;margin:10px 0 8px;">수업배정 표 (2연강 · 배제 시간 등 세부 조건)</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="timetable">
+            <thead>
+              <tr><th>학급</th><th>과목</th><th>프로그램명</th><th>운영형태</th><th>묶음ID</th><th>담당교사</th><th>주당시수</th><th>편제근거</th><th>2연강 블록</th><th>필수 배제 시간(예: 월-1)</th><th>배제 사유</th><th>관리</th></tr>
+            </thead>
+            <tbody id="master-assignments-body"></tbody>
+          </table>
+        </div>
+        <div class="controls-row" style="margin-bottom:18px;">
+          <select id="add-a-class" class="select"></select>
+          <input id="add-a-subject" type="text" list="school-subjects-list" class="input" placeholder="과목명" style="width:110px;" />
+          <select id="add-a-teacher" class="select"></select>
+          <input id="add-a-hours" type="number" class="input" value="2" min="1" max="10" style="width:70px;" />
+          <label class="muted"><input id="add-a-double" type="checkbox" /> 2연강</label>
+          <input id="add-a-exclude" type="text" class="input" placeholder="배제시간(예: 월-1)" style="width:140px;" />
+          <input id="add-a-reason" type="text" class="input" placeholder="배제 사유" style="width:150px;" />
+          <button id="btn-add-assign" class="btn btn-sm">+ 수업배정 추가</button>
+        </div>
+
+        <h3 style="font-size:0.95rem;margin:10px 0 8px;">고정 배정 (창체 · 동아리 · 스포츠 등)</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="timetable">
+            <thead>
+              <tr><th>요일</th><th>교시</th><th>학급</th><th>고정 과목</th><th>담당교사</th><th>관리</th></tr>
+            </thead>
+            <tbody id="master-locked-body"></tbody>
+          </table>
+        </div>
+        <div class="controls-row">
+          <select id="add-l-day" class="select">
+            <option value="월">월</option><option value="화">화</option><option value="수">수</option><option value="목">목</option><option value="금">금</option>
+          </select>
+          <select id="add-l-period" class="select">
+            <option value="1">1교시</option><option value="2">2교시</option><option value="3">3교시</option><option value="4">4교시</option><option value="5">5교시</option><option value="6">6교시</option><option value="7">7교시</option>
+          </select>
+          <select id="add-l-class" class="select"></select>
+          <input id="add-l-subject" type="text" class="input" placeholder="과목 (예: 창체)" style="width:120px;" />
+          <select id="add-l-teacher" class="select"></select>
+          <button id="btn-add-locked" class="btn btn-sm">+ 고정배정 추가</button>
+        </div>
+        </details>
+        </div>
+
+        <div id="users-manage-card" class="card" style="margin-top:14px;">
+        <h3 style="font-size:0.95rem;margin:4px 0 8px;">Google 계정 로그인 승인 및 권한 관리 (비밀번호 없음 · Google OAuth)</h3>
+        <div class="controls-row" style="margin-bottom:8px;">
+          <span class="muted">교사가 Google 계정으로 처음 로그인하면 승인 대기 상태로 자동 등록되며, 관리자가 승인한 계정만 접속할 수 있습니다.</span>
+          <button id="btn-save-users" class="btn btn-sm btn-primary">계정 권한 저장</button>
+        </div>
+        <div class="table-wrap" style="margin-bottom:10px;">
+          <table class="timetable">
+            <thead>
+              <tr><th>Google 이메일</th><th>매핑 교사</th><th>권한</th><th>승인 여부</th><th>관리</th></tr>
+            </thead>
+            <tbody id="master-users-body"></tbody>
+          </table>
+        </div>
+        <div class="controls-row">
+          <input id="add-u-email" type="email" class="input" placeholder="Google 이메일 (예: teacher@gmail.com)" style="width:230px;" />
+          <select id="add-u-teacher" class="select"></select>
+          <select id="add-u-role" class="select">
+            <option value="teacher">일반 교사</option>
+            <option value="admin">관리자</option>
+          </select>
+          <button id="btn-add-user" class="btn btn-sm">+ Google 계정 추가</button>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 4: 담금질 기법 자동 생성 & 감독 배정 -->
+    <section id="panel-generator" class="tab-panel hidden">
+      <div class="grid-2">
+        <div id="sa-generator-card" class="card">
+          <div class="card-header">
+            <h2 class="card-title">시간표 만들기</h2>
+          </div>
+          <p class="muted">
+            출강 불가일 회피, 창체·스클 고정 칸 잠금, 2연강 선호, 3연강 초과 억제를 반영해 주 33칸 기초 시간표를 만듭니다.
+          </p>
+          <div style="margin-bottom:12px; padding:10px; border:1px solid #e5e7eb; border-radius:8px; background:#f8fafc;">
+            <div class="controls-row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+              <strong>창체 고정 칸 · 요일별 교시 설정 (주 33칸 = 고정 2칸 + 나머지 31칸)</strong>
+              <label style="font-size:13px;"><input id="chk-apply-fixed-slots" type="checkbox" /> 생성 시 고정 칸(수 6·7 창체) 자동 잠금</label>
+            </div>
+            <div class="controls-row" style="margin-top:8px; flex-wrap:wrap; gap:8px; font-size:13px;">
+              <label>월 <input id="dp-mon" type="number" min="5" max="8" class="input" style="width:48px;" value="7" /></label>
+              <label>화 <input id="dp-tue" type="number" min="5" max="8" class="input" style="width:48px;" value="7" /></label>
+              <label>수 <input id="dp-wed" type="number" min="5" max="8" class="input" style="width:48px;" value="6" /></label>
+              <label>목 <input id="dp-thu" type="number" min="5" max="8" class="input" style="width:48px;" value="7" /></label>
+              <label>금 <input id="dp-fri" type="number" min="5" max="8" class="input" style="width:48px;" value="6" /></label>
+              <button id="btn-preset-wed7" class="btn btn-sm">수7·목6·금6 (창체 6·7 고정)</button>
+              <button id="btn-save-fixed-slots" class="btn btn-sm btn-primary">고정 칸·교시 저장</button>
+            </div>
+            <div id="fixed-slots-summary" class="muted" style="margin-top:6px; font-size:12px;"></div>
+            <div id="fixed-slots-warnings" class="hidden" style="margin-top:6px; padding:8px; border:1px solid #f59e0b; background:#fffbeb; border-radius:6px; font-size:12px; color:#92400e;"></div>
+          </div>
+          <div class="controls-row" style="margin-bottom:12px;">
+            <button id="btn-run-sa" class="btn btn-primary">시간표 만들기</button>
+            <button id="btn-apply-sa" class="btn btn-secondary" disabled>기초 시간표에 반영</button>
+          </div>
+          <div id="sa-result-box" class="muted" style="margin-bottom:12px;">실행 전입니다.</div>
+          <div id="sa-preview-wrap" class="hidden">
+            <div class="controls-row" style="margin-bottom:8px;justify-content:space-between;">
+              <strong>생성된 시간표 미리보기 (검토 후 반영)</strong>
+              <div class="controls-row">
+                <label for="sa-preview-class-select" class="muted">학급</label>
+                <select id="sa-preview-class-select" class="select"></select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="timetable">
+                <thead><tr id="sa-preview-head"></tr></thead>
+                <tbody id="sa-preview-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="proctor-exam-card" class="card">
+          <div class="card-header">
+            <h2 class="card-title">정기고사 감독관 자동 배정 (규칙 기반)</h2>
+            <div class="controls-row">
+              <button id="btn-assign-proctors" class="btn btn-sm btn-primary">규칙 적용 감독 배정 실행</button>
+              <button id="btn-download-proctor-xlsx" class="btn btn-sm hidden">감독시간표(.xlsx)</button>
+              <button id="btn-download-proctor-doc" class="btn btn-sm btn-success hidden">한글호환(.doc)</button>
+              <button id="btn-download-proctor-hwpx" class="btn btn-sm hidden">감독시간표(.hwpx)</button>
+            </div>
+          </div>
+
+          <div style="background:#f8fafc;padding:10px;border-radius:8px;margin-bottom:12px;font-size:0.84rem;">
+            <div style="margin-bottom:8px;">
+              <div class="controls-row" style="justify-content:space-between;">
+                <strong>1) 시험 시간표 입력/관리 (자습 입력 시 시수 부족 교사 우선 배정)</strong>
+                <div class="controls-row">
+                  <button id="btn-download-exam-excel" class="btn btn-sm">시험시간표 양식(.xlsx) 다운로드</button>
+                  <label for="input-upload-exam-excel" class="btn btn-sm btn-success" style="margin:0;">시험시간표 엑셀 올리기</label>
+                  <input id="input-upload-exam-excel" type="file" accept=".xlsx,.csv" class="hidden" />
+                </div>
+              </div>
+              <div class="controls-row" style="margin-top:6px;margin-bottom:8px;">
+                <input id="exam-title" type="text" class="input" value="2학기 기말고사" style="width:120px;" />
+                <input id="exam-date" type="date" class="input" />
+                <select id="exam-period" class="select">
+                  <option value="1">1교시</option><option value="2">2교시</option><option value="3">3교시</option><option value="4">4교시</option>
+                </select>
+                <select id="exam-grade" class="select">
+                  <option value="1">1학년</option><option value="2">2학년</option><option value="3">3학년</option>
+                </select>
+                <input id="exam-subject" type="text" class="input" placeholder="시험 과목 (예: 국어)" style="width:120px;" />
+                <button id="btn-add-exam" class="btn btn-sm">+ 시험 추가</button>
+              </div>
+              <div id="exam-schedule-chips" class="controls-row"></div>
+            </div>
+
+            <div class="controls-row" style="margin-bottom:8px;padding-top:8px;border-top:1px dashed #cbd5e1;">
+              <label><input id="rule-excl-subject" type="checkbox" checked /> 동일 과목 교사 배제</label>
+              <label><input id="rule-excl-homeroom" type="checkbox" checked /> 자기 담임 반 배제</label>
+              <label><input id="rule-avoid-consec" type="checkbox" checked /> 연속 교시 감독 회피</label>
+              <label class="muted">고사실당 감독:
+                <select id="rule-proctors-per-room" class="select" style="padding:2px 6px;">
+                  <option value="1" selected>1명 (정감독)</option>
+                  <option value="2">2명 (정+부감독)</option>
+                </select>
+              </label>
+            </div>
+            <div class="controls-row">
+              <span class="muted">감독 제외 교사:</span>
+              <div id="rule-excluded-teachers" class="controls-row"></div>
+            </div>
+          </div>
+
+          <div id="proctor-summary-box" class="muted" style="margin-bottom:8px;"></div>
+          <div id="proctor-grid-controls" class="controls-row hidden" style="margin-bottom:8px;justify-content:space-between;">
+            <strong>일자별 감독 시간표 (주간 시간표 형식)</strong>
+            <div class="controls-row">
+              <label for="proctor-grid-class-select" class="muted">학급</label>
+              <select id="proctor-grid-class-select" class="select"></select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="timetable">
+              <thead id="proctor-result-head">
+                <tr><th>일시</th><th>학급</th><th>과목</th><th>배정 감독관</th></tr>
+              </thead>
+              <tbody id="proctor-result-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ⑧ 학기 계획 (17주 조합 후보 생성 · 비교 · 선택 · 패턴별 시간표) -->
+      <div id="semester-plan-card" class="card" style="margin-top:16px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">학기 계획 (주 33칸 고정 교과 배분 후보)</h2>
+            <span class="muted">학년별 창체·스클 칸을 뺀 교과 칸(T)에 맞춰 17주 고정 배분 후보를 비교합니다. (필요한 교체 수 최소안 권장)</span>
+          </div>
+          <div class="controls-row">
+            <select id="plan-grade-select" class="select">
+              <option value="1">1학년</option>
+              <option value="2" selected>2학년</option>
+              <option value="3">3학년</option>
+            </select>
+            <select id="plan-semester-select" class="select">
+              <option value="1" selected>1학기</option>
+              <option value="2">2학기</option>
+            </select>
+            <button id="btn-tt17-open" class="btn btn-sm btn-primary">17주 조합 도우미</button>
+            <button id="btn-gen-fixed33" class="btn btn-sm btn-primary">고정 배분 후보 보기</button>
+            <button id="btn-toggle-multi-pattern" class="btn btn-sm btn-secondary">다른 방식 보기 (주차별 변동형)</button>
+          </div>
+        </div>
+        <div id="tt17-helper-box"></div>
+        <div id="fixed33-summary" class="muted" style="font-size:0.9rem; margin-bottom:10px;"></div>
+        <div id="fixed33-candidates-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+        <div id="multi-pattern-box" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed #DCE3EE;">
+          <div class="controls-row" style="margin-bottom:8px;justify-content:space-between;">
+            <strong>주차별 변동형 (16+1 등 다중 패턴)</strong>
+            <button id="btn-gen-semester-plan" class="btn btn-sm btn-secondary">17주 조합 후보 생성</button>
+          </div>
+          <div id="plan-qr-summary" class="muted" style="font-size:13px; margin-bottom:10px;"></div>
+          <div class="table-wrap" style="margin-bottom:12px;">
+            <table class="timetable">
+              <thead>
+                <tr><th>전략</th><th>패턴 수</th><th>주간 변동 칸</th><th>최대 공백</th><th>실현 가능 여부</th><th>선택</th></tr>
+              </thead>
+              <tbody id="plan-candidates-tbody"></tbody>
+            </table>
+          </div>
+          <div class="controls-row" style="margin-bottom:10px; gap:8px;">
+            <label>학기 시작일(월) <input id="plan-start-date" type="date" class="input" value="2027-03-01" /></label>
+            <button id="btn-gen-pattern-timetables" class="btn btn-sm btn-secondary">선택 전략 패턴별 시간표 생성 · 주차 연결</button>
+          </div>
+          <div id="plan-pattern-result" class="muted" style="font-size:13px;"></div>
+        </div>
+      </div>
+
+      <!-- 창체 운영 일정 · 동아리 · 영역별 집계 -->
+      <div id="creative-ledger-card" class="card" style="margin-top:16px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">창체 운영 일정 (수 6·7 교시 활동 기록 · 봉사 태그 · 영역별 누계)</h2>
+            <span class="muted">자율·자치 / 동아리 / 스포츠클럽 / 진로 영역별 시수를 편제와 비교하고 학생 앱에 공개합니다.</span>
+          </div>
+          <div class="controls-row">
+            <label style="font-size:13px;">봉사 집계:
+              <select id="creative-volunteer-target" class="select">
+                <option value="CLUB">동아리 영역(기본)</option>
+                <option value="AUTO">자율·자치 영역</option>
+              </select>
+            </label>
+            <button id="btn-publish-creative" class="btn btn-sm btn-success">창체 일정 학생 앱 공개</button>
+          </div>
+        </div>
+        <div class="controls-row" style="margin-bottom:10px; flex-wrap:wrap; gap:6px;">
+          <input id="cr-date" type="date" class="input" value="2027-03-03" />
+          <select id="cr-period" class="select"><option value="6">6교시</option><option value="7">7교시</option></select>
+          <select id="cr-grade" class="select"><option value="1">1학년</option><option value="2">2학년</option><option value="3">3학년</option></select>
+          <select id="cr-area" class="select">
+            <option value="AUTO">자율·자치</option>
+            <option value="CLUB">동아리</option>
+            <option value="SPORTS">스포츠클럽</option>
+            <option value="CAREER">진로</option>
+          </select>
+          <input id="cr-activity" type="text" class="input" placeholder="활동명(예: 동아리활동)" />
+          <label style="font-size:13px;"><input id="cr-volunteer" type="checkbox" /> 봉사 태그</label>
+          <button id="btn-add-creative-schedule" class="btn btn-sm btn-primary">일정 추가</button>
+        </div>
+        <div id="creative-summary-chips" class="controls-row" style="margin-bottom:8px; flex-wrap:wrap; gap:6px;"></div>
+        <div id="creative-schedule-list" class="muted" style="font-size:13px;"></div>
+      </div>
+    </section>
+
+    <!-- 탭 5: 교사별 검토 (관리자 전체 요약 + 교사 개인별 5개 영역 + 확인/의견) -->
+    <section id="panel-review" class="tab-panel hidden">
+      <div class="card" id="review-admin-summary-card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">교사별 검토 전체 요약 (요구 반영 현황 · 교사 확인)</h2>
+            <span id="review-confirm-status-badge" class="muted">확인 0 / 의견 0 / 미확인 0</span>
+          </div>
+          <div class="controls-row">
+            <select id="review-sort-select" class="select">
+              <option value="unreflected">미반영 많은 순</option>
+              <option value="hours">시수 많은 순</option>
+            </select>
+            <button id="btn-toggle-review-publish" class="btn btn-sm btn-warn">교사에게 검토 공개: OFF</button>
+            <button id="btn-download-review-xlsx" class="btn btn-sm">검토 보고서(.xlsx) 다운로드</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="timetable">
+            <thead>
+              <tr><th>교사</th><th>교과</th><th>주당</th><th>학기</th><th>요구</th><th>반영</th><th>미반영</th><th>확인 상태</th></tr>
+            </thead>
+            <tbody id="review-summary-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">교사 상세 검토 (편제 근거 · 17주 시수 · 시간표 · 요구 결과 · 확인/의견)</h2>
+          </div>
+          <div class="controls-row">
+            <label>교사 선택: <select id="review-teacher-select" class="select"></select></label>
+          </div>
+        </div>
+        <div id="review-detail-body"></div>
+      </div>
+    </section>
+
+    <!-- 탭 4: 시수 현황 & 학기 이수 검토 & 감사 로그 -->
+    <section id="panel-hours" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">학기별 교과 이수 시수 검토 (누적 결보강 전체 반영)</h2>
+            <span id="semester-audit-summary" class="muted">학기 시작일~종료일(기본 95일)과 기준일까지의 누적 변경 내역을 합산해 과목별 시수 충족 여부를 검토합니다.</span>
+          </div>
+          <div class="controls-row">
+            <button id="btn-save-semester-config" class="btn btn-sm">설정/목표시수 저장</button>
+            <button id="btn-run-semester-audit" class="btn btn-sm btn-primary">기준일 시수 검토 실행</button>
+          </div>
+        </div>
+
+        <div class="controls-row" style="margin-bottom:12px;">
+          <label class="muted">학기 시작일</label>
+          <input id="sem-start" type="date" class="input" />
+          <label class="muted">학기 종료일</label>
+          <input id="sem-end" type="date" class="input" />
+          <label class="muted">기준 수업일수</label>
+          <input id="sem-days-target" type="number" class="input" style="width:76px;" value="95" />
+          <label class="muted">검토 기준일</label>
+          <input id="sem-as-of" type="date" class="input" />
+          <label class="muted">비수업일(공휴일 등, 쉼표구분)</label>
+          <input id="sem-holidays" type="text" class="input" style="min-width:220px;" placeholder="2026-10-09, 2026-12-25" />
+        </div>
+        <p class="muted" style="margin:-4px 0 10px;font-size:0.85rem;">
+          자동으로 쉬는 날: 1/1, 3/1, 5/5, 6/6, 8/15, 10/3, 10/9, 12/25.
+          <strong>설날·추석·부처님오신날·대체공휴일·선거일·재량휴업일은 직접 넣어야</strong> 그날 교체 후보와 수업일수에서 빠집니다.
+        </p>
+        <div class="controls-row" style="margin-bottom:12px;">
+          <label class="muted">교시 시작 시각(1교시부터, 쉼표구분)</label>
+          <input id="sem-period-times" type="text" class="input" style="min-width:320px;" placeholder="08:50, 09:45, 10:40, 11:35, 13:20, 14:15, 15:10" />
+          <span class="muted" style="font-size:0.85rem;">교체 신청은 수업 시작 20분 전에 자동 만료됩니다.</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="timetable">
+            <thead>
+              <tr>
+                <th>학급</th><th>과목</th><th>담당교사</th><th>주당</th>
+                <th>목표 총시수</th><th>기준일 누적</th><th>잔여 예정</th><th>학기말 예상</th><th>과부족</th><th>판정</th>
+              </tr>
+            </thead>
+            <tbody id="semester-audit-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">시수 부족 과목 해결 방안 제안 (자동 탐색)</h2>
+        </div>
+        <div id="semester-remedies-box" class="change-list"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">교사별 시수 현황</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="timetable">
+              <thead>
+                <tr><th>교사</th><th>과목</th><th>기초 시수</th><th>결보강 증감</th><th>최종 / 기준</th></tr>
+              </thead>
+              <tbody id="teacher-hours-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">최근 감사 로그</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="timetable">
+              <thead>
+                <tr><th>시각</th><th>작업자</th><th>액션</th><th>대상</th><th>내용</th></tr>
+              </thead>
+              <tbody id="audit-logs-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+    <!-- 탭 4 (관리자): 시간표 생성 (1~10단계 단일 행 탭 + 2단 단계 화면) -->
+    <section id="panel-wizard" class="tab-panel hidden">
+      <div id="workflow-rollback-warning" class="hidden" style="margin-bottom:10px; padding:10px 14px; border:1px solid #C58A92; background:#FDF2F4; border-radius:10px; color:#17213A;"></div>
+      <div id="wizard-step-tabs" class="wizard-step-tabs" role="tablist" aria-label="시간표 생성 단계"></div>
+      <div id="wizard-stage" class="wizard-stage-card">
+        <div class="wizard-stage-head">
+          <div class="controls-row" style="gap:10px;">
+            <h2 id="wizard-stage-title" class="card-title" style="margin:0;">1단계: 편제 입력·검증</h2>
+            <span id="wizard-stage-badge" class="badge badge-primary">●진행</span>
+          </div>
+          <div class="controls-row" style="gap:8px;">
+            <button type="button" id="btn-wizard-cancel-edit" class="btn btn-sm btn-secondary hidden" data-allow-readonly="true">수정 취소</button>
+            <button type="button" id="btn-wizard-edit" class="btn btn-sm hidden" data-allow-readonly="true">수정하기</button>
+          </div>
+        </div>
+        <p id="wizard-stage-desc" class="wizard-stage-desc"></p>
+        <div id="wizard-stage-warn" class="hidden" style="margin-bottom:12px;padding:10px 12px;border-radius:8px;background:#C58A92;color:#17213A;font-weight:600;"></div>
+        <div id="wizard-slots-container" class="wizard-stage-body"></div>
+      </div>
+      <div id="wizard-bottom-bar" class="wizard-bottom-bar">
+        <button type="button" id="btn-wizard-prev" class="btn btn-secondary">◀ 이전</button>
+        <span id="wizard-bottom-status" class="muted" style="font-size:0.9rem;"></span>
+        <div class="controls-row" style="gap:8px;">
+          <button type="button" id="btn-wizard-check" class="btn btn-secondary hidden">점검</button>
+          <button type="button" id="btn-wizard-next" class="btn btn-primary">반영하고 다음 단계 ▶</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 탭 5 (관리자): ⚙ 관리 -->
+    <section id="panel-admin" class="tab-panel hidden">
+      <div class="card" style="margin-bottom:12px; padding:12px 16px;">
+        <div class="admin-subnav" id="admin-subnav">
+          <button type="button" class="btn btn-sm active" data-admin-sec="hours">시수 현황</button>
+          <button type="button" class="btn btn-sm" data-admin-sec="exams">시험·감독</button>
+          <button type="button" class="btn btn-sm" data-admin-sec="creative">창체 계획 반영</button>
+          <button type="button" class="btn btn-sm" data-admin-sec="users">사용자</button>
+          <button type="button" class="btn btn-sm" data-admin-sec="settings">설정</button>
+        </div>
+      </div>
+      <div id="admin-sec-hours" class="admin-subpanel"></div>
+      <div id="admin-sec-exams" class="admin-subpanel hidden"></div>
+      <div id="admin-sec-creative" class="admin-subpanel hidden"></div>
+      <div id="admin-sec-users" class="admin-subpanel hidden"></div>
+      <div id="admin-sec-settings" class="admin-subpanel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">학교 설정 · 백업 · 초기화</h2>
+          </div>
+          <p class="muted" style="margin-bottom:12px;">위험한 작업(전체 교체·초기화·되돌리기)은 아래 메뉴에서 확인 후 실행합니다.</p>
+          <div class="controls-row" style="gap:10px; flex-wrap:wrap;">
+            <button id="btn-export-full-backup" class="btn btn-sm btn-primary">전체 백업(.json) 내려받기</button>
+            <button id="btn-import-full-backup" class="btn btn-sm">백업 불러오기</button>
+            <input id="input-import-full-backup" type="file" accept=".json,application/json" class="hidden" />
+            <button id="btn-export-snapshot-admin" class="btn btn-sm btn-secondary">정적 스냅샷(.json) 다운로드</button>
+            <div class="more-menu-wrap">
+              <button type="button" id="btn-settings-more" class="btn btn-sm">더보기 ⋯</button>
+              <div id="settings-more-dropdown" class="more-dropdown hidden">
+                <button type="button" id="btn-demo-reset" class="danger-item">샘플 데이터로 전체 초기화</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="admin-sec-settings-tools" style="margin-top:14px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- F8: 출강 불가 요일×교시 체크박스 매트릭스 모달 -->
+  <div id="unavail-matrix-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="card-header">
+        <h2 id="unavail-matrix-title" class="card-title">출강 불가 시간 선택</h2>
+        <button id="btn-close-unavail-matrix" class="btn btn-sm">닫기</button>
+      </div>
+      <p class="muted" style="margin-bottom:10px;">출강할 수 없는 요일 전체 또는 특정 교시를 체크하세요.</p>
+      <div class="table-wrap" style="margin-bottom:14px;">
+        <table class="unavail-matrix" id="unavail-matrix-table"></table>
+      </div>
+      <div class="controls-row" style="justify-content:flex-end; gap:8px;">
+        <button id="btn-clear-unavail-matrix" class="btn btn-sm">전체 해제</button>
+        <button id="btn-save-unavail-matrix" class="btn btn-sm btn-primary">적용</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- F7: 위험 작업 확인 모달 -->
+  <div id="confirm-action-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="card-header">
+        <h2 id="confirm-action-title" class="card-title">작업 확인</h2>
+      </div>
+      <p id="confirm-action-message" style="margin:12px 0 18px;"></p>
+      <div class="controls-row" style="justify-content:flex-end; gap:8px;">
+        <button id="btn-confirm-action-cancel" class="btn btn-sm">취소</button>
+        <button id="btn-confirm-action-ok" class="btn btn-sm" style="background:#DC2626;color:#FFFFFF;border-color:#DC2626;">실행</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 한글(.hwpx) 결보강 문서 편집 및 다운로드 모달 -->
+  <div id="hwpx-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <h2 class="card-title">결·보강 계획서 편집 및 한글(.hwpx) 다운로드</h2>
+        <button id="btn-close-hwpx" class="btn btn-sm">닫기</button>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>문서 제목</label>
+          <input id="hwpx-title" type="text" class="input" value="결·보강 및 수업교체 계획서" />
+        </div>
+        <div class="form-group">
+          <label>작성자(담당)</label>
+          <input id="hwpx-drafter" type="text" class="input" value="일과계 담당" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>결재선 (쉼표 구분)</label>
+          <input id="hwpx-approval" type="text" class="input" value="담당, 교무부장, 교감, 교장" />
+        </div>
+        <div class="form-group">
+          <label>작성일</label>
+          <input id="hwpx-date" type="date" class="input" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>사유 (수정 가능)</label>
+        <input id="hwpx-reason" type="text" class="input" />
+      </div>
+      <div class="form-group">
+        <label>특이사항 / 비고</label>
+        <textarea id="hwpx-note" rows="2" class="input">위와 같이 결·보강 및 수업 교체를 실시하고자 합니다.</textarea>
+      </div>
+      <div class="card" style="background:#f8fafc;">
+        <div class="muted" id="hwpx-preview-summary"></div>
+      </div>
+      <div class="controls-row" style="justify-content:flex-end;">
+        <button id="btn-download-doc-confirm" class="btn btn-success">한글호환 문서(.doc) 다운로드</button>
+        <button id="btn-download-hwpx-confirm" class="btn btn-primary">한글 파일(.hwpx) 다운로드</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./shared.js"></script>
+  <script src="./core.js"></script>
+  <script src="./tt17.js"></script>
+  <script src="./common.js"></script>
+  <script src="./hwpx.js"></script>
+  <script src="./excel_io.js"></script>
+  <script src="./staff.js"></script>
+  <script src="./extras.js"></script>
+  <!-- 교체 신청 직후: 상대 교사에게 보낼 알림 문구 -->
+  <div id="request-notice" class="request-notice hidden" role="status">
+    <div style="font-weight:700;margin-bottom:4px;">상대 교사에게 알려 주세요</div>
+    <div class="muted" style="font-size:0.82rem;margin-bottom:6px;">응답이 없으면 수업 20분 전에 자동 반려됩니다.</div>
+    <textarea id="request-notice-text" class="input" rows="4" readonly style="width:100%;font-size:0.85rem;"></textarea>
+    <div class="controls-row" style="justify-content:flex-end;gap:6px;margin-top:6px;">
+      <button id="btn-request-notice-close" class="btn btn-sm">닫기</button>
+      <button id="btn-request-notice-copy" class="btn btn-sm btn-primary">문구 복사</button>
+    </div>
+  </div>
+</body>
+</html>

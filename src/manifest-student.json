@@ -1,0 +1,9 @@
+{
+  "name": "학교 시간표 (학생용)",
+  "short_name": "학생시간표",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#2563eb",
+  "icons": []
+}

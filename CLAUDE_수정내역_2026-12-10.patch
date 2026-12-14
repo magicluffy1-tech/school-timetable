@@ -1,0 +1,865 @@
+--- a/src/staff.js
++++ b/src/staff.js
+@@ -578,6 +578,8 @@
+         var sel = currentUser && currentUser.teacherId === t.id ? ' selected' : '';
+         return '<option value="' + t.id + '"' + sel + '>' + Common.escapeHtml(t.name + ' (' + t.subject + ')') + '</option>';
+       }).join('');
++      // 일반 교사는 본인 명의로만 신청할 수 있으므로(서버 검사와 동일) 선택을 잠근다
++      reqSel.disabled = !(currentUser && currentUser.role === 'admin');
+     }
+     if (partnerSel) {
+       partnerSel.innerHTML = teachers.map(function (t) {
+@@ -1242,11 +1244,12 @@
+           var tPeriod = Number(btn.getAttribute('data-4w-period'));
+           var targetCand = filtered.find(function (x) { return x.date === tDate && x.period === tPeriod; });
+           if (!targetCand) return;
+-          var res = await server.mutate('request', {
++          var res = await server.mutateChange({
++            action: 'request',
+             change: {
+               type: 'swap',
+-              reasonType: '연수',
+-              reasonDetail: targetCand.isSameDay ? '당일 수업 맞교체' : '4주 내 다른 날 수업 맞교체',
++              reasonType: 'swap',
++              reason: targetCand.isSameDay ? '당일 수업 맞교체' : '4주 내 다른 날 수업 맞교체',
+               requesterId: pickedSource.cell.teacherId,
+               partnerId: targetCand.teacherId,
+               items: [
+@@ -3857,10 +3860,12 @@
+           no + '단계 수정 확인',
+           '뒤 단계 백업 후 초기화됩니다. 수정 모드로 열까요?',
+           async function () {
+-            if (server && typeof server.beginEditWorkflowStep === 'function') {
+-              var edRes = await server.beginEditWorkflowStep(no);
+-              if (edRes && edRes.ok) state = edRes.data;
++            var edRes = await server.beginEditWorkflowStep(no);
++            if (!edRes || !edRes.ok) {
++              Common.showToast((edRes && edRes.error) || '수정 모드로 전환하지 못했습니다.', 'error');
++              return;
+             }
++            state = edRes.data;
+             activeWizardStepNo = no;
+             wizardReadOnlyStepNo = null;
+             editCheckPassed = false;
+@@ -3875,10 +3880,13 @@
+     if (cancelEditBtn) {
+       cancelEditBtn.addEventListener('click', async function () {
+         var no = activeWizardStepNo;
+-        if (server && typeof server.cancelEditWorkflowStep === 'function') {
+-          var cRes = await server.cancelEditWorkflowStep(no);
+-          if (cRes && cRes.ok) state = cRes.data;
++        var cRes = await server.cancelEditWorkflowStep(no);
++        if (!cRes || !cRes.ok) {
++          // 실패했는데 '되돌렸습니다'라고 안내하지 않도록 여기서 멈춘다
++          Common.showToast((cRes && cRes.error) || '수정 취소에 실패했습니다.', 'error');
++          return;
+         }
++        state = cRes.data;
+         editCheckPassed = false;
+         wizardReadOnlyStepNo = no;
+         renderAll();
+--- a/src/common.js
++++ b/src/common.js
+@@ -880,6 +880,12 @@
+           stepNo: stepNo
+         });
+       },
++      beginEditWorkflowStep: async function (stepNo) {
++        return postGas({ action: 'beginEditWorkflowStep', stepNo: stepNo });
++      },
++      cancelEditWorkflowStep: async function (stepNo) {
++        return postGas({ action: 'cancelEditWorkflowStep', stepNo: stepNo });
++      },
+       rollbackFromStep: async function (fromStepNo, reason) {
+         return postGas({
+           action: 'rollbackFromStep',
+--- a/src/gas_io.js
++++ b/src/gas_io.js
+@@ -21,7 +21,7 @@
+   '스냅샷': ['key', 'json', 'updatedAt'],
+   '편제': ['id', 'grade', 'semester', 'category', 'subject', 'semesterHours', 'weeklyHours', 'department', 'note'],
+   '고정칸': ['id', 'dayOfWeek', 'period', 'grade', 'content', 'semester'],
+-  '진행단계': ['stepNo', 'stepName', 'status', 'confirmedAt', 'version'],
++  '진행단계': ['stepNo', 'stepName', 'status', 'confirmedAt', 'version', 'warningReason', 'editingFromVersion'],
+   '제출현황': ['teacherId', 'submittedAt', 'version', 'fileName'],
+   '학기계획': ['id', 'grade', 'semester', 'weekNo', 'subject', 'hours', 'patternId', 'strategy'],
+   '주간패턴': ['patternId', 'grade', 'semester', 'dayOfWeek', 'period', 'classId', 'assignId', 'teacherId', 'subject', 'locked'],
+@@ -31,9 +31,19 @@
+   '교사확인': ['teacherId', 'timetableVersion', 'status', 'comment', 'updatedAt'],
+   '창체영역': ['code', 'name', 'countHours', 'color'],
+   '창체일정': ['id', 'date', 'period', 'grade', 'classId', 'areaCode', 'activityName', 'isVolunteer', 'location', 'teacherId', 'status'],
+-  '동아리': ['id', 'name', 'teacherId', 'location', 'targetGrades']
++  '동아리': ['id', 'name', 'teacherId', 'location', 'targetGrades'],
++  // 학기 계획·교사 요구·백업 등 전용 시트 매핑이 없는 데이터를 항목 1개 = 1행(JSON)으로 보관
++  '컬렉션': ['key', 'idx', 'part', 'json']
+ };
+ 
++// 컬렉션 시트에 저장·복원하는 상태 키 (loadFullState_가 시트에서 따로 읽지 않는 것들)
++var EXTRA_COLLECTION_KEYS = [
++  'backups', 'semesterPlans', 'weeklyPatterns', 'weekDates', 'submissions', 'teacherRequests',
++  'requestEvalResults', 'teacherConfirmations', 'creativeAreas', 'creativeSchedules', 'clubs',
++  'periodTemplates', 'editDraft'
++];
++var COLLECTION_CHUNK = 45000; // 시트 셀 1칸 5만 자 제한보다 작게 나눠 저장
++
+ function getProp_(key) {
+   return PropertiesService.getScriptProperties().getProperty(key) || '';
+ }
+@@ -77,13 +87,14 @@
+ 
+   var settingsRows = readSheetRows_(ss, '설정');
+   settingsRows.forEach(function (r) {
+-    if (r.key === 'periodTimes' || r.key === 'holidays' || r.key === 'submittedTeachers' || r.key === 'dayPeriods') {
+-      try { st.settings[r.key] = JSON.parse(r.value); } catch (e) {}
+-    } else if (r.key === 'periodsPerDay' || r.key === 'snapshotVersion' || r.key === 'schoolDaysTarget' || r.key === 'weeklyTargetHours') {
+-      st.settings[r.key] = Number(r.value);
+-    } else if (r.key) {
+-      st.settings[r.key] = r.value;
++    if (!r.key) return;
++    // writeSettings_는 객체를 JSON, 그 밖은 문자열로 쓴다. 숫자·true/false·객체는 JSON으로 되살리고
++    // '2026-2', '2026-08-24' 같은 일반 문자열은 그대로 둔다. ("false" 문자열이 참으로 취급되던 문제 방지)
++    var raw = r.value;
++    if (typeof raw === 'string') {
++      try { raw = JSON.parse(raw); } catch (e) {}
+     }
++    st.settings[r.key] = raw;
+   });
+ 
+   st.teachers = readSheetRows_(ss, '교사').map(function (t) {
+@@ -173,7 +184,9 @@
+           stepName: String(w.stepName),
+           status: String(w.status || 'pending'),
+           confirmedAt: w.confirmedAt ? String(w.confirmedAt) : null,
+-          version: Number(w.version) || 0
++          version: Number(w.version) || 0,
++          warningReason: String(w.warningReason || ''),
++          editingFromVersion: w.editingFromVersion ? Number(w.editingFromVersion) : undefined
+         };
+       })
+     : TimetableShared.createDefaultWorkflowSteps();
+@@ -253,6 +266,7 @@
+   });
+ 
+   st.logs = readSheetRows_(ss, '기록');
++  loadCollections_(ss, st);
+   return st;
+ }
+ 
+@@ -261,8 +275,13 @@
+  * 먼저 덮어쓰고 남는 옛 행·열만 나중에 지워서, 쓰기 도중 실패해도 시트가 빈 채로 남지 않게 한다.
+  */
+ function writeSheetRowsSafely_(sheet, headers, rows) {
+-  rows = rows || [];
+   var width = headers.length;
++  // setValues는 행마다 칸 수가 범위와 정확히 같아야 하므로 머리글 칸 수에 맞춘다
++  rows = (rows || []).map(function (r) {
++    var row = r.slice(0, width);
++    while (row.length < width) row.push('');
++    return row;
++  });
+   var total = rows.length + 1;
+   if (rows.length > 0) {
+     // '1-1', '2026-12-10' 등이 Google Sheets에서 날짜로 자동 변환되지 않도록 텍스트 서식 적용
+@@ -280,6 +299,118 @@
+   }
+ }
+ 
++// ===== 시트 쓰기 도우미 (여러 핸들러가 같은 칸 순서로 쓰도록 한 곳에 모음) =====
++
++function writeSettings_(ss, settings) {
++  var nowIso = new Date().toISOString();
++  var rows = Object.keys(settings || {}).map(function (k) {
++    var val = settings[k];
++    return [k, (typeof val === 'object') ? JSON.stringify(val) : String(val), nowIso];
++  });
++  writeSheetRowsSafely_(ss.getSheetByName('설정'), SHEET_SCHEMAS['설정'], rows);
++}
++
++function assignmentRow_(a) {
++  return [
++    a.id, a.grade, a.classId, a.subject, a.teacherId, a.weeklyHours,
++    a.targetSemesterHours || '', Boolean(a.preferDouble),
++    JSON.stringify(a.excludedSlots || []), a.excludeReason || '',
++    a.semester || '', a.category || '교과', a.programName || '',
++    a.operationType || '일반', a.bundleId || '', a.curriculumRef || ''
++  ];
++}
++
++function writeAssignments_(ss, list) {
++  writeSheetRowsSafely_(ss.getSheetByName('수업배정'), SHEET_SCHEMAS['수업배정'], (list || []).map(assignmentRow_));
++}
++
++function writeBaseTimetable_(ss, list) {
++  writeSheetRowsSafely_(ss.getSheetByName('기초시간표'), SHEET_SCHEMAS['기초시간표'], (list || []).map(function (b) {
++    return [b.slotId, b.dayOfWeek, b.period, b.classId, b.assignId, b.teacherId, b.subject || '', Boolean(b.locked), b.blockSize || 1];
++  }));
++}
++
++function writeClasses_(ss, list) {
++  writeSheetRowsSafely_(ss.getSheetByName('학급'), SHEET_SCHEMAS['학급'], (list || []).map(function (c) {
++    return [c.id, c.grade, c.classNum, c.roomName, c.isActive !== false];
++  }));
++}
++
++function writeTeachers_(ss, list) {
++  writeSheetRowsSafely_(ss.getSheetByName('교사'), SHEET_SCHEMAS['교사'], (list || []).map(function (t) {
++    return [
++      t.id, t.name, t.subject, t.maxHours || 18,
++      JSON.stringify(t.unavailableSlots || []), t.isActive !== false,
++      t.homeroomClassId || '', Number(t.extraCreativeHours) || 0,
++      Number(t.extraSportsHours) || 0, t.gradePlan ? JSON.stringify(t.gradePlan) : ''
++    ];
++  }));
++}
++
++function writeCurriculum_(ss, list) {
++  writeSheetRowsSafely_(ss.getSheetByName('편제'), SHEET_SCHEMAS['편제'], (list || []).map(function (cu, idx) {
++    var semH = Number(cu.semesterHours) || 0;
++    return [cu.id || ('CUR_' + (idx + 1)), Number(cu.grade), Number(cu.semester), cu.category || '교과',
++      cu.subject || '', semH, Math.round((semH / 17) * 100) / 100, cu.department || '', cu.note || ''];
++  }));
++}
++
++function writeWorkflow_(ss, steps) {
++  writeSheetRowsSafely_(ss.getSheetByName('진행단계'), SHEET_SCHEMAS['진행단계'], (steps || []).map(function (s) {
++    return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0, s.warningReason || '', s.editingFromVersion || ''];
++  }));
++}
++
++/**
++ * 컬렉션 시트: 키마다 첫 행(idx -1)에 배열 표시 또는 값 전체, 배열이면 항목마다 1행(idx 0..n-1).
++ * 긴 JSON은 COLLECTION_CHUNK 단위로 part를 나눠 저장한다.
++ */
++function pushCollectionRows_(rows, key, idx, json) {
++  var part = 0;
++  for (var off = 0; off === 0 || off < json.length; off += COLLECTION_CHUNK) {
++    rows.push([key, idx, part++, json.slice(off, off + COLLECTION_CHUNK)]);
++  }
++}
++
++function saveCollections_(ss, st, keys) {
++  var rows = readSheetRows_(ss, '컬렉션').filter(function (r) {
++    return keys.indexOf(String(r.key)) === -1;
++  }).map(function (r) {
++    return [String(r.key), Number(r.idx), Number(r.part) || 0, String(r.json)];
++  });
++  keys.forEach(function (k) {
++    var v = st[k];
++    if (v === undefined) return; // 삭제된 값(예: 확정 후 editDraft)은 행을 남기지 않는다
++    var isArr = Array.isArray(v);
++    pushCollectionRows_(rows, k, -1, isArr ? '"__array__"' : JSON.stringify(v));
++    if (isArr) v.forEach(function (item, i) { pushCollectionRows_(rows, k, i, JSON.stringify(item)); });
++  });
++  writeSheetRowsSafely_(ss.getSheetByName('컬렉션'), SHEET_SCHEMAS['컬렉션'], rows);
++}
++
++function loadCollections_(ss, st) {
++  var byKey = {};
++  readSheetRows_(ss, '컬렉션').forEach(function (r) {
++    var k = String(r.key);
++    if (EXTRA_COLLECTION_KEYS.indexOf(k) === -1) return;
++    var idx = Number(r.idx);
++    byKey[k] = byKey[k] || {};
++    (byKey[k][idx] = byKey[k][idx] || [])[Number(r.part) || 0] = String(r.json);
++  });
++  Object.keys(byKey).forEach(function (k) {
++    var parts = byKey[k];
++    if (!parts[-1]) return;
++    var head = JSON.parse(parts[-1].join(''));
++    if (head !== '__array__') {
++      st[k] = head;
++      return;
++    }
++    st[k] = Object.keys(parts).map(Number).filter(function (i) { return i >= 0; })
++      .sort(function (a, b) { return a - b; })
++      .map(function (i) { return JSON.parse(parts[i].join('')); });
++  });
++}
++
+ function upsertChangeRow_(ss, changeObj) {
+   var sheet = ss.getSheetByName('변경');
+   var values = sheet.getDataRange().getValues();
+@@ -321,15 +452,13 @@
+   var sheet = ss.getSheetByName('스냅샷');
+   var pub = TimetableShared.publicView(state);
+   var nowIso = new Date().toISOString();
+-  var rowData = ['public_timetable', JSON.stringify(pub), nowIso];
+-  var values = sheet.getDataRange().getValues();
+-  for (var r = 1; r < values.length; r++) {
+-    if (String(values[r][0]) === 'public_timetable') {
+-      sheet.getRange(r + 1, 1, 1, 3).setValues([rowData]);
+-      return pub;
+-    }
++  var json = JSON.stringify(pub);
++  // 셀 1칸은 5만 자까지라 학급이 많은 학교에서는 한 칸에 담을 수 없다 → 'public_timetable#0', '#1' … 로 나눠 저장
++  var rows = [];
++  for (var off = 0, n = 0; off === 0 || off < json.length; off += COLLECTION_CHUNK, n++) {
++    rows.push(['public_timetable#' + n, json.slice(off, off + COLLECTION_CHUNK), nowIso]);
+   }
+-  sheet.appendRow(rowData);
++  writeSheetRowsSafely_(sheet, SHEET_SCHEMAS['스냅샷'], rows);
+   return pub;
+ }
+ 
+@@ -541,12 +670,7 @@
+       if (p.subjectChoiceMode) {
+         st.settings.subjectChoiceMode = p.subjectChoiceMode;
+       }
+-      var sSheet2 = ss.getSheetByName('설정');
+-      var sRows2 = Object.keys(st.settings).map(function (k) {
+-        var val = st.settings[k];
+-        return [k, (typeof val === 'object') ? JSON.stringify(val) : String(val), new Date().toISOString()];
+-      });
+-      writeSheetRowsSafely_(sSheet2, SHEET_SCHEMAS['설정'], sRows2);
++      writeSettings_(ss, st.settings);
+ 
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: syncRes.warnings });
+@@ -572,6 +696,7 @@
+         ];
+       });
+       writeSheetRowsSafely_(fsSheet, SHEET_SCHEMAS['고정칸'], fsRowsOut);
++      if (body.dayPeriods) writeSettings_(ss, st.settings); // 요일별 교시 수 변경도 시트에 남긴다
+       var fsWarnings = TimetableShared.validateFixedSlotsWithDayPeriods(st.fixedSlots, st.settings.dayPeriods);
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: fsWarnings });
+@@ -583,10 +708,8 @@
+       }
+       var cRes = TimetableShared.confirmWorkflowStep(st, body.stepNo, new Date().toISOString());
+       if (!cRes.ok) return jsonOut_(cRes);
+-      var wfSheet = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
++      writeWorkflow_(ss, st.workflowSteps);
++      saveCollections_(ss, st, ['editDraft']); // 확정하면 편집 초안이 지워진다
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), step: cRes.step });
+     }
+@@ -596,19 +719,48 @@
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 초기화할 수 있습니다.' });
+       }
+       var rbRes = TimetableShared.rollbackFromStep(st, body.fromStepNo, body.reason, new Date().toISOString());
+-      var wfSheet2 = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet2, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
++      // 초기화는 수업배정·기초시간표·학기계획 등을 비우고 백업을 남기므로 모두 시트에 반영한다
++      writeWorkflow_(ss, st.workflowSteps);
++      writeAssignments_(ss, st.assignments);
++      writeBaseTimetable_(ss, st.baseTimetable);
++      saveCollections_(ss, st, EXTRA_COLLECTION_KEYS);
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warning: rbRes.warning, backedUp: rbRes.backedUp });
+     }
+ 
++    if (body.action === 'beginEditWorkflowStep' || body.action === 'cancelEditWorkflowStep') {
++      if (auth.user.role !== 'admin') {
++        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자 전용입니다.' });
++      }
++      var isBegin = body.action === 'beginEditWorkflowStep';
++      var edRes = isBegin
++        ? TimetableShared.beginEditWorkflowStep(st, body.stepNo, new Date().toISOString())
++        : TimetableShared.cancelEditWorkflowStep(st, body.stepNo);
++      if (!edRes.ok) return jsonOut_(edRes);
++      writeWorkflow_(ss, st.workflowSteps);
++      if (!isBegin) {
++        // 편집 취소는 편제·학급·교사·수업배정·설정·제출현황을 편집 시작 시점으로 되돌린다
++        writeCurriculum_(ss, st.curriculum);
++        writeClasses_(ss, st.classes);
++        writeTeachers_(ss, st.teachers);
++        writeAssignments_(ss, st.assignments);
++        writeSettings_(ss, st.settings);
++      }
++      saveCollections_(ss, st, ['editDraft', 'submissions']);
++      updateSnapshotSheet_(ss, st);
++      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), step: edRes.step });
++    }
++
+     if (body.action === 'saveCollection') {
+       if (auth.user.role !== 'admin') {
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 데이터를 저장할 수 있습니다.' });
+       }
++      // 사용자·변경 이력 등 핵심 데이터를 이 경로로 덮어쓰지 못하게 허용 목록만 받는다
++      if (EXTRA_COLLECTION_KEYS.indexOf(body.key) === -1 || body.key === 'editDraft' || body.key === 'backups') {
++        return jsonOut_({ ok: false, errorCode: 'BAD_REQUEST', error: '저장할 수 없는 데이터 종류입니다: ' + body.key });
++      }
+       st[body.key] = body.value;
++      saveCollections_(ss, st, [body.key]);
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+     }
+@@ -637,6 +789,7 @@
+       writeSheetRowsSafely_(kcSheet, SHEET_SCHEMAS['교사확인'], st.teacherConfirmations.map(function (c) {
+         return [c.teacherId, c.timetableVersion, c.status, c.comment, c.updatedAt];
+       }));
++      saveCollections_(ss, st, ['teacherConfirmations']); // 다음 요청에서도 앞선 교사들의 확인이 남도록
+       updateSnapshotSheet_(ss, st);
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), confirmation: rec });
+     }
+@@ -646,22 +799,11 @@
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 학기 설정을 저장할 수 있습니다.' });
+       }
+       var patch = body.settingsPatch || {};
+-      var setSheet = ss.getSheetByName('설정');
+-      var nowIso = new Date().toISOString();
+       Object.keys(patch).forEach(function (k) {
+-        var val = typeof patch[k] === 'object' ? JSON.stringify(patch[k]) : String(patch[k]);
+-        var sVals = setSheet.getDataRange().getValues();
+-        var updated = false;
+-        for (var r = 1; r < sVals.length; r++) {
+-          if (String(sVals[r][0]) === k) {
+-            setSheet.getRange(r + 1, 1, 1, 3).setValues([[k, val, nowIso]]);
+-            updated = true;
+-            break;
+-          }
+-        }
+-        if (!updated) setSheet.appendRow([k, val, nowIso]);
+         st.settings[k] = patch[k];
+       });
++      // 텍스트 서식으로 통째로 다시 써서 '2026-08-24' 같은 값이 날짜로 바뀌지 않게 한다
++      writeSettings_(ss, st.settings);
+       if (body.assignmentTargets && typeof body.assignmentTargets === 'object') {
+         st.assignments = (st.assignments || []).map(function (a) {
+           if (body.assignmentTargets[a.id] !== undefined) {
+@@ -669,11 +811,8 @@
+           }
+           return a;
+         });
+-        var aSheetTarget = ss.getSheetByName('수업배정');
+-        var aTargetRows = st.assignments.map(function (a) {
+-          return [a.id, a.grade, a.classId, a.subject, a.teacherId, a.weeklyHours, a.targetSemesterHours || '', Boolean(a.preferDouble), JSON.stringify(a.excludedSlots || []), a.excludeReason || ''];
+-        });
+-        writeSheetRowsSafely_(aSheetTarget, SHEET_SCHEMAS['수업배정'], aTargetRows);
++        // 수업배정 16칸 전체를 쓴다(예전에는 10칸만 써서 setValues 크기 오류 + 학기·구분 등 유실)
++        writeAssignments_(ss, st.assignments);
+       }
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+     }
+@@ -684,11 +823,7 @@
+       }
+       var mp = body.masterPayload || {};
+       if (Array.isArray(mp.classes)) {
+-        var cSheet = ss.getSheetByName('학급');
+-        var cRows = mp.classes.map(function (c) {
+-          return [c.id, c.grade, c.classNum, c.roomName];
+-        });
+-        writeSheetRowsSafely_(cSheet, SHEET_SCHEMAS['학급'], cRows);
++        writeClasses_(ss, mp.classes); // 5칸(isActive 포함). 예전 4칸 쓰기는 setValues 크기 오류로 저장 실패
+         st.classes = mp.classes;
+       }
+       if (Array.isArray(mp.teachers)) {
+@@ -751,137 +886,6 @@
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+     }
+ 
+-    if (body.action === 'saveClassCounts') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 학급 수 및 특별실 설정을 변경할 수 있습니다.' });
+-      }
+-      var p = body.payload || {};
+-      var syncRes = TimetableShared.syncClassesWithCounts(st, p.classCounts || st.classCounts);
+-      st.classes = syncRes.classes;
+-      st.classCounts = syncRes.classCounts;
+-
+-      var ccSheet = ss.getSheetByName('학급수');
+-      writeSheetRowsSafely_(ccSheet, SHEET_SCHEMAS['학급수'], [
+-        [1, st.classCounts[1]],
+-        [2, st.classCounts[2]],
+-        [3, st.classCounts[3]]
+-      ]);
+-
+-      var cSheet2 = ss.getSheetByName('학급');
+-      var cRows2 = st.classes.map(function (c) {
+-        return [c.id, c.grade, c.classNum, c.roomName, c.isActive !== false];
+-      });
+-      writeSheetRowsSafely_(cSheet2, SHEET_SCHEMAS['학급'], cRows2);
+-
+-      if (p.specialRooms) {
+-        st.settings.specialRooms = Object.assign({}, TimetableShared.DEFAULT_SPECIAL_ROOMS, p.specialRooms);
+-      }
+-      if (p.defaultTeacherMaxHours != null) {
+-        st.settings.defaultTeacherMaxHours = Math.max(1, Number(p.defaultTeacherMaxHours) || 18);
+-      }
+-      if (p.subjectChoiceMode) {
+-        st.settings.subjectChoiceMode = p.subjectChoiceMode;
+-      }
+-      var sSheet2 = ss.getSheetByName('설정');
+-      var sRows2 = Object.keys(st.settings).map(function (k) {
+-        var val = st.settings[k];
+-        return [k, (typeof val === 'object') ? JSON.stringify(val) : String(val), new Date().toISOString()];
+-      });
+-      writeSheetRowsSafely_(sSheet2, SHEET_SCHEMAS['설정'], sRows2);
+-
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: syncRes.warnings });
+-    }
+-
+-    if (body.action === 'saveFixedSlots') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 고정 칸을 저장할 수 있습니다.' });
+-      }
+-      st.fixedSlots = body.fixedSlots || [];
+-      if (body.dayPeriods) {
+-        st.settings.dayPeriods = body.dayPeriods;
+-      }
+-      var fsSheet = ss.getSheetByName('고정칸');
+-      var fsRowsOut = st.fixedSlots.map(function (fs, idx) {
+-        return [
+-          fs.id || ('FIX_' + (idx + 1)),
+-          fs.dayOfWeek,
+-          Number(fs.period),
+-          String(fs.grade || 'all'),
+-          fs.content || '창체',
+-          String(fs.semester || 'all')
+-        ];
+-      });
+-      writeSheetRowsSafely_(fsSheet, SHEET_SCHEMAS['고정칸'], fsRowsOut);
+-      var fsWarnings = TimetableShared.validateFixedSlotsWithDayPeriods(st.fixedSlots, st.settings.dayPeriods);
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: fsWarnings });
+-    }
+-
+-    if (body.action === 'confirmWorkflowStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 확정할 수 있습니다.' });
+-      }
+-      var cRes = TimetableShared.confirmWorkflowStep(st, body.stepNo, new Date().toISOString());
+-      if (!cRes.ok) return jsonOut_(cRes);
+-      var wfSheet = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), step: cRes.step });
+-    }
+-
+-    if (body.action === 'rollbackFromStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 초기화할 수 있습니다.' });
+-      }
+-      var rbRes = TimetableShared.rollbackFromStep(st, body.fromStepNo, body.reason, new Date().toISOString());
+-      var wfSheet2 = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet2, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warning: rbRes.warning, backedUp: rbRes.backedUp });
+-    }
+-
+-    if (body.action === 'saveCollection') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 데이터를 저장할 수 있습니다.' });
+-      }
+-      st[body.key] = body.value;
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+-    }
+-
+-    if (body.action === 'submitTeacherConfirmation') {
+-      var p = body.payload || {};
+-      var tid = p.teacherId || auth.user.teacherId;
+-      if (auth.user.role !== 'admin' && auth.user.teacherId && tid !== auth.user.teacherId) {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '본인 확인만 제출할 수 있습니다.' });
+-      }
+-      var kcSheet = ss.getSheetByName('교사확인');
+-      if (!Array.isArray(st.teacherConfirmations)) st.teacherConfirmations = [];
+-      var idx = -1;
+-      for (var ci = 0; ci < st.teacherConfirmations.length; ci++) {
+-        if (st.teacherConfirmations[ci].teacherId === tid) { idx = ci; break; }
+-      }
+-      var rec = {
+-        teacherId: tid,
+-        timetableVersion: p.timetableVersion || 'v1',
+-        status: p.status || 'confirmed',
+-        comment: p.comment || '',
+-        updatedAt: new Date().toISOString()
+-      };
+-      if (idx !== -1) st.teacherConfirmations[idx] = rec;
+-      else st.teacherConfirmations.push(rec);
+-      writeSheetRowsSafely_(kcSheet, SHEET_SCHEMAS['교사확인'], st.teacherConfirmations.map(function (c) {
+-        return [c.teacherId, c.timetableVersion, c.status, c.comment, c.updatedAt];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), confirmation: rec });
+-    }
+-
+     if (body.action === 'saveExams') {
+       if (auth.user.role !== 'admin') {
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 시험 시간표를 저장할 수 있습니다.' });
+@@ -896,137 +900,6 @@
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+     }
+ 
+-    if (body.action === 'saveClassCounts') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 학급 수 및 특별실 설정을 변경할 수 있습니다.' });
+-      }
+-      var p = body.payload || {};
+-      var syncRes = TimetableShared.syncClassesWithCounts(st, p.classCounts || st.classCounts);
+-      st.classes = syncRes.classes;
+-      st.classCounts = syncRes.classCounts;
+-
+-      var ccSheet = ss.getSheetByName('학급수');
+-      writeSheetRowsSafely_(ccSheet, SHEET_SCHEMAS['학급수'], [
+-        [1, st.classCounts[1]],
+-        [2, st.classCounts[2]],
+-        [3, st.classCounts[3]]
+-      ]);
+-
+-      var cSheet2 = ss.getSheetByName('학급');
+-      var cRows2 = st.classes.map(function (c) {
+-        return [c.id, c.grade, c.classNum, c.roomName, c.isActive !== false];
+-      });
+-      writeSheetRowsSafely_(cSheet2, SHEET_SCHEMAS['학급'], cRows2);
+-
+-      if (p.specialRooms) {
+-        st.settings.specialRooms = Object.assign({}, TimetableShared.DEFAULT_SPECIAL_ROOMS, p.specialRooms);
+-      }
+-      if (p.defaultTeacherMaxHours != null) {
+-        st.settings.defaultTeacherMaxHours = Math.max(1, Number(p.defaultTeacherMaxHours) || 18);
+-      }
+-      if (p.subjectChoiceMode) {
+-        st.settings.subjectChoiceMode = p.subjectChoiceMode;
+-      }
+-      var sSheet2 = ss.getSheetByName('설정');
+-      var sRows2 = Object.keys(st.settings).map(function (k) {
+-        var val = st.settings[k];
+-        return [k, (typeof val === 'object') ? JSON.stringify(val) : String(val), new Date().toISOString()];
+-      });
+-      writeSheetRowsSafely_(sSheet2, SHEET_SCHEMAS['설정'], sRows2);
+-
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: syncRes.warnings });
+-    }
+-
+-    if (body.action === 'saveFixedSlots') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 고정 칸을 저장할 수 있습니다.' });
+-      }
+-      st.fixedSlots = body.fixedSlots || [];
+-      if (body.dayPeriods) {
+-        st.settings.dayPeriods = body.dayPeriods;
+-      }
+-      var fsSheet = ss.getSheetByName('고정칸');
+-      var fsRowsOut = st.fixedSlots.map(function (fs, idx) {
+-        return [
+-          fs.id || ('FIX_' + (idx + 1)),
+-          fs.dayOfWeek,
+-          Number(fs.period),
+-          String(fs.grade || 'all'),
+-          fs.content || '창체',
+-          String(fs.semester || 'all')
+-        ];
+-      });
+-      writeSheetRowsSafely_(fsSheet, SHEET_SCHEMAS['고정칸'], fsRowsOut);
+-      var fsWarnings = TimetableShared.validateFixedSlotsWithDayPeriods(st.fixedSlots, st.settings.dayPeriods);
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: fsWarnings });
+-    }
+-
+-    if (body.action === 'confirmWorkflowStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 확정할 수 있습니다.' });
+-      }
+-      var cRes = TimetableShared.confirmWorkflowStep(st, body.stepNo, new Date().toISOString());
+-      if (!cRes.ok) return jsonOut_(cRes);
+-      var wfSheet = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), step: cRes.step });
+-    }
+-
+-    if (body.action === 'rollbackFromStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 초기화할 수 있습니다.' });
+-      }
+-      var rbRes = TimetableShared.rollbackFromStep(st, body.fromStepNo, body.reason, new Date().toISOString());
+-      var wfSheet2 = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet2, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warning: rbRes.warning, backedUp: rbRes.backedUp });
+-    }
+-
+-    if (body.action === 'saveCollection') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 데이터를 저장할 수 있습니다.' });
+-      }
+-      st[body.key] = body.value;
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+-    }
+-
+-    if (body.action === 'submitTeacherConfirmation') {
+-      var p = body.payload || {};
+-      var tid = p.teacherId || auth.user.teacherId;
+-      if (auth.user.role !== 'admin' && auth.user.teacherId && tid !== auth.user.teacherId) {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '본인 확인만 제출할 수 있습니다.' });
+-      }
+-      var kcSheet = ss.getSheetByName('교사확인');
+-      if (!Array.isArray(st.teacherConfirmations)) st.teacherConfirmations = [];
+-      var idx = -1;
+-      for (var ci = 0; ci < st.teacherConfirmations.length; ci++) {
+-        if (st.teacherConfirmations[ci].teacherId === tid) { idx = ci; break; }
+-      }
+-      var rec = {
+-        teacherId: tid,
+-        timetableVersion: p.timetableVersion || 'v1',
+-        status: p.status || 'confirmed',
+-        comment: p.comment || '',
+-        updatedAt: new Date().toISOString()
+-      };
+-      if (idx !== -1) st.teacherConfirmations[idx] = rec;
+-      else st.teacherConfirmations.push(rec);
+-      writeSheetRowsSafely_(kcSheet, SHEET_SCHEMAS['교사확인'], st.teacherConfirmations.map(function (c) {
+-        return [c.teacherId, c.timetableVersion, c.status, c.comment, c.updatedAt];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), confirmation: rec });
+-    }
+-
+     if (body.action === 'saveCurriculum') {
+       if (auth.user.role !== 'admin') {
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 교육과정 편제를 저장할 수 있습니다.' });
+@@ -1054,137 +927,6 @@
+       return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+     }
+ 
+-    if (body.action === 'saveClassCounts') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 학급 수 및 특별실 설정을 변경할 수 있습니다.' });
+-      }
+-      var p = body.payload || {};
+-      var syncRes = TimetableShared.syncClassesWithCounts(st, p.classCounts || st.classCounts);
+-      st.classes = syncRes.classes;
+-      st.classCounts = syncRes.classCounts;
+-
+-      var ccSheet = ss.getSheetByName('학급수');
+-      writeSheetRowsSafely_(ccSheet, SHEET_SCHEMAS['학급수'], [
+-        [1, st.classCounts[1]],
+-        [2, st.classCounts[2]],
+-        [3, st.classCounts[3]]
+-      ]);
+-
+-      var cSheet2 = ss.getSheetByName('학급');
+-      var cRows2 = st.classes.map(function (c) {
+-        return [c.id, c.grade, c.classNum, c.roomName, c.isActive !== false];
+-      });
+-      writeSheetRowsSafely_(cSheet2, SHEET_SCHEMAS['학급'], cRows2);
+-
+-      if (p.specialRooms) {
+-        st.settings.specialRooms = Object.assign({}, TimetableShared.DEFAULT_SPECIAL_ROOMS, p.specialRooms);
+-      }
+-      if (p.defaultTeacherMaxHours != null) {
+-        st.settings.defaultTeacherMaxHours = Math.max(1, Number(p.defaultTeacherMaxHours) || 18);
+-      }
+-      if (p.subjectChoiceMode) {
+-        st.settings.subjectChoiceMode = p.subjectChoiceMode;
+-      }
+-      var sSheet2 = ss.getSheetByName('설정');
+-      var sRows2 = Object.keys(st.settings).map(function (k) {
+-        var val = st.settings[k];
+-        return [k, (typeof val === 'object') ? JSON.stringify(val) : String(val), new Date().toISOString()];
+-      });
+-      writeSheetRowsSafely_(sSheet2, SHEET_SCHEMAS['설정'], sRows2);
+-
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: syncRes.warnings });
+-    }
+-
+-    if (body.action === 'saveFixedSlots') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 고정 칸을 저장할 수 있습니다.' });
+-      }
+-      st.fixedSlots = body.fixedSlots || [];
+-      if (body.dayPeriods) {
+-        st.settings.dayPeriods = body.dayPeriods;
+-      }
+-      var fsSheet = ss.getSheetByName('고정칸');
+-      var fsRowsOut = st.fixedSlots.map(function (fs, idx) {
+-        return [
+-          fs.id || ('FIX_' + (idx + 1)),
+-          fs.dayOfWeek,
+-          Number(fs.period),
+-          String(fs.grade || 'all'),
+-          fs.content || '창체',
+-          String(fs.semester || 'all')
+-        ];
+-      });
+-      writeSheetRowsSafely_(fsSheet, SHEET_SCHEMAS['고정칸'], fsRowsOut);
+-      var fsWarnings = TimetableShared.validateFixedSlotsWithDayPeriods(st.fixedSlots, st.settings.dayPeriods);
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warnings: fsWarnings });
+-    }
+-
+-    if (body.action === 'confirmWorkflowStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 확정할 수 있습니다.' });
+-      }
+-      var cRes = TimetableShared.confirmWorkflowStep(st, body.stepNo, new Date().toISOString());
+-      if (!cRes.ok) return jsonOut_(cRes);
+-      var wfSheet = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), step: cRes.step });
+-    }
+-
+-    if (body.action === 'rollbackFromStep') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 단계를 초기화할 수 있습니다.' });
+-      }
+-      var rbRes = TimetableShared.rollbackFromStep(st, body.fromStepNo, body.reason, new Date().toISOString());
+-      var wfSheet2 = ss.getSheetByName('진행단계');
+-      writeSheetRowsSafely_(wfSheet2, SHEET_SCHEMAS['진행단계'], st.workflowSteps.map(function (s) {
+-        return [s.stepNo, s.stepName, s.status, s.confirmedAt || '', s.version || 0];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), warning: rbRes.warning, backedUp: rbRes.backedUp });
+-    }
+-
+-    if (body.action === 'saveCollection') {
+-      if (auth.user.role !== 'admin') {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 데이터를 저장할 수 있습니다.' });
+-      }
+-      st[body.key] = body.value;
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user) });
+-    }
+-
+-    if (body.action === 'submitTeacherConfirmation') {
+-      var p = body.payload || {};
+-      var tid = p.teacherId || auth.user.teacherId;
+-      if (auth.user.role !== 'admin' && auth.user.teacherId && tid !== auth.user.teacherId) {
+-        return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '본인 확인만 제출할 수 있습니다.' });
+-      }
+-      var kcSheet = ss.getSheetByName('교사확인');
+-      if (!Array.isArray(st.teacherConfirmations)) st.teacherConfirmations = [];
+-      var idx = -1;
+-      for (var ci = 0; ci < st.teacherConfirmations.length; ci++) {
+-        if (st.teacherConfirmations[ci].teacherId === tid) { idx = ci; break; }
+-      }
+-      var rec = {
+-        teacherId: tid,
+-        timetableVersion: p.timetableVersion || 'v1',
+-        status: p.status || 'confirmed',
+-        comment: p.comment || '',
+-        updatedAt: new Date().toISOString()
+-      };
+-      if (idx !== -1) st.teacherConfirmations[idx] = rec;
+-      else st.teacherConfirmations.push(rec);
+-      writeSheetRowsSafely_(kcSheet, SHEET_SCHEMAS['교사확인'], st.teacherConfirmations.map(function (c) {
+-        return [c.teacherId, c.timetableVersion, c.status, c.comment, c.updatedAt];
+-      }));
+-      updateSnapshotSheet_(ss, st);
+-      return jsonOut_({ ok: true, data: TimetableShared.privateView(st, auth.user), confirmation: rec });
+-    }
+-
+     if (body.action === 'saveUsers') {
+       if (auth.user.role !== 'admin') {
+         return jsonOut_({ ok: false, errorCode: 'FORBIDDEN', error: '관리자만 사용자 권한을 변경할 수 있습니다.' });

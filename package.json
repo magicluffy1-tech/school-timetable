@@ -1,0 +1,23 @@
+{
+  "name": "antigravity",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node test/run_tests.js",
+    "test:e2e": "node test/e2e.spec.js",
+    "test:gas": "node test/gas_roundtrip.spec.js",
+    "test:swap": "node test/swap_candidate.spec.js",
+    "build": "python build.py"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}

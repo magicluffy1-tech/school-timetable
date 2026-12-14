@@ -1,0 +1,362 @@
+--- a/src/core.js
++++ b/src/core.js
+@@ -134,6 +134,41 @@
+     };
+   }
+ 
++  /**
++   * 교사 주당 수업 시수가 '수업 가능한 칸 수'(요일별 교시 합 - 출강 불가 칸)를 넘는지 검사.
++   * 넘으면 어떤 생성 방법으로도 교사 중복을 없앨 수 없으므로 시간표 만들기 전에 알려야 한다.
++   */
++  function computeTeacherCapacityIssues(teachers, assignments, dayPeriods) {
++    dayPeriods = dayPeriods || DEFAULT_DAY_PERIODS;
++    var hours = {};
++    (assignments || []).forEach(function (a) {
++      if (!a.teacherId || a.teacherId === 'NONE') return;
++      hours[a.teacherId] = (hours[a.teacherId] || 0) + (Number(a.weeklyHours) || 0);
++    });
++    var issues = [];
++    (teachers || []).forEach(function (t) {
++      var h = hours[t.id] || 0;
++      if (!h) return;
++      var cap = 0;
++      DAYS.forEach(function (d) {
++        var maxP = dayPeriods[d] || 7;
++        for (var p = 1; p <= maxP; p++) {
++          if (!isTeacherUnavailable(t, d, p)) cap += 1;
++        }
++      });
++      if (h > cap) {
++        issues.push({
++          teacherId: t.id,
++          name: t.name || t.id,
++          hours: h,
++          capacity: cap,
++          detail: (t.name || t.id) + ' 주 ' + h + '시간 > 수업 가능 ' + cap + '칸: 시간이 겹칠 수밖에 없습니다. ' + (h - cap) + '시간 이상을 다른 교사에게 옮기세요'
++        });
++      }
++    });
++    return issues;
++  }
++
+   function isAssignmentExcluded(assignObj, day, period) {
+     if (!assignObj || !assignObj.excludedSlots) return false;
+     var slots = Array.isArray(assignObj.excludedSlots)
+@@ -357,13 +392,29 @@
+ 
+     // 2) 수업 배정 목록을 단일(1) 및 2연강 블록(2) 노드로 분해하여 초기 배치
+     var blockCounter = 1;
++    var unplaced = [];
+     classes.forEach(function (cls) {
+       var classAssigns = assignments.filter(function (a) { return a.classId === cls.id; });
+       var singles = [];
+       var doubles = [];
+ 
++      // 고정 칸으로 이미 잠근 창체 시간만큼 창체 배정 행에서 빼서 두 번 놓이지 않게 한다
++      var lockedCreative = 0;
++      DAYS.forEach(function (d) {
++        var maxP = dayPeriods[d] || 7;
++        for (var p = 1; p <= maxP; p++) {
++          var lc = grid[cls.id][d][p];
++          if (lc && lc.locked && String(lc.subject || '').indexOf('창체') !== -1) lockedCreative += 1;
++        }
++      });
++
+       classAssigns.forEach(function (a) {
+         var remaining = Number(a.weeklyHours) || 0;
++        if (lockedCreative > 0 && (a.category === '창체' || String(a.subject || '').indexOf('창체') !== -1)) {
++          var used = Math.min(lockedCreative, remaining);
++          remaining -= used;
++          lockedCreative -= used;
++        }
+         var isDoublePreferred = a.preferDouble || preset.doubleBlockSubjects.indexOf(a.subject) !== -1;
+         while (remaining >= 2 && isDoublePreferred) {
+           doubles.push({
+@@ -418,6 +469,10 @@
+           }
+         }
+       }
++      // 칸이 모자라 못 놓은 수업은 조용히 버리지 않고 알린다
++      for (; sIdx < singles.length; sIdx++) {
++        unplaced.push({ classId: cls.id, subject: singles[sIdx].subject, teacherId: singles[sIdx].teacherId });
++      }
+     });
+ 
+     // 3) 담금질(SA) 루프
+@@ -534,7 +589,11 @@
+     return {
+       baseTimetable: resultSlots,
+       evaluation: bestEval,
+-      iterations: maxIterations
++      iterations: maxIterations,
++      unplaced: unplaced,
++      capacityIssues: computeTeacherCapacityIssues(teachers, assignments.filter(function (a) {
++        return classes.some(function (c) { return c.id === a.classId; });
++      }), dayPeriods)
+     };
+   }
+ 
+@@ -2181,8 +2240,14 @@
+     classIssues.forEach(function (ci) { causeMessages.push(ci); });
+     semIssues.forEach(function (si) { causeMessages.push(si); });
+ 
++    // 교사 한 명의 주당 시수가 주간 칸 수보다 많으면 ⑧에서 교사 중복이 반드시 생긴다
++    var capacityIssues = computeTeacherCapacityIssues(teachers, assigns,
++      (state && state.settings && state.settings.dayPeriods) || DEFAULT_DAY_PERIODS);
++    capacityIssues.forEach(function (ci) { causeMessages.push(ci.detail); });
++
+     return {
+-      ok: step1Ok && step2Ok && step3Ok,
++      ok: step1Ok && step2Ok && step3Ok && capacityIssues.length === 0,
++      capacityIssues: capacityIssues,
+       semester: sem,
+       classCount: activeClasses.length,
+       expectedWeekly: expectedWeekly,
+@@ -3226,6 +3291,7 @@
+     evaluateTeacherRequests: evaluateTeacherRequests,
+     summarizeCreativeSchedules: summarizeCreativeSchedules,
+     generateTimetableSA: generateTimetableSA,
++    computeTeacherCapacityIssues: computeTeacherCapacityIssues,
+     calculateTeacherHours: calculateTeacherHours,
+     assignExamProctors: assignExamProctors,
+     isSameDaySwap: isSameDaySwap,
+--- a/src/staff.js
++++ b/src/staff.js
+@@ -2244,6 +2244,18 @@
+     var subjSum = Core.summarizeTeachersBySubject ? Core.summarizeTeachersBySubject(teachers, state.curriculum || []) : [];
+     var candMap = {};
+     subjSum.forEach(function (x) { candMap[x.subject] = x.teacherIds || []; });
++    // 담당 교사 선택 상자 (②의 빠짐, ③의 시수 초과 교사 옮기기에서 함께 씀)
++    var teacherSelect = function (a, placeholder, skipTid) {
++      var cands = (candMap[norm(a.department || a.subject)] || []).filter(function (tid) { return tid !== skipTid; });
++      var others = teachers.filter(function (t) { return cands.indexOf(t.id) === -1 && t.id !== skipTid; });
++      return '<select class="select" data-s6-assign="' + Common.escapeHtml(a.id) + '"><option value="">' + Common.escapeHtml(placeholder) + '</option>' +
++        (cands.length ? '<optgroup label="이 과목 교사">' + cands.map(function (tid) {
++          return '<option value="' + Common.escapeHtml(tid) + '">' + Common.escapeHtml(teacherName(tid)) + '</option>';
++        }).join('') + '</optgroup>' : '') +
++        '<optgroup label="다른 교사">' + others.map(function (t) {
++          return '<option value="' + Common.escapeHtml(t.id) + '">' + Common.escapeHtml(t.name) + '</option>';
++        }).join('') + '</optgroup></select>';
++    };
+     var problems = [];
+     groupOrder.forEach(function (k) {
+       var grp = groups[k];
+@@ -2265,18 +2277,9 @@
+       problems.map(function (pb) {
+         if (pb.kind === 'missing') {
+           var a = pb.a;
+-          var cands = candMap[norm(a.department || a.subject)] || [];
+-          var others = teachers.filter(function (t) { return cands.indexOf(t.id) === -1; });
+-          var opts = '<option value="">담당 교사 선택</option>' +
+-            (cands.length ? '<optgroup label="이 과목 교사">' + cands.map(function (tid) {
+-              return '<option value="' + Common.escapeHtml(tid) + '">' + Common.escapeHtml(teacherName(tid)) + '</option>';
+-            }).join('') + '</optgroup>' : '') +
+-            '<optgroup label="다른 교사">' + others.map(function (t) {
+-              return '<option value="' + Common.escapeHtml(t.id) + '">' + Common.escapeHtml(t.name) + '</option>';
+-            }).join('') + '</optgroup>';
+           return '<tr><td><strong>' + Common.escapeHtml(a.classId + ' ' + a.subject) + '</strong> <span class="muted">' + (Number(a.weeklyHours) || 0) + 'h</span></td>' +
+             '<td><span class="s6-chip bad">담당 없음</span></td>' +
+-            '<td><select class="select" data-s6-assign="' + Common.escapeHtml(a.id) + '">' + opts + '</select></td></tr>';
++            '<td>' + teacherSelect(a, '담당 교사 선택', '') + '</td></tr>';
+         }
+         var rep = pb.grp[0];
+         var label = '<td><strong>' + Common.escapeHtml(rep.classId + ' ' + rep.subject) + '</strong> <span class="muted">' + (Number(rep.weeklyHours) || 0) + 'h</span></td>';
+@@ -2301,8 +2304,17 @@
+       };
+     });
+     var zeroT = c3Rows.filter(function (r) { return r.total === 0; });
+-    var c3ok = zeroT.length === 0;
+-    var c3Html = (c3ok ? '' : '<p class="s6-hint">수업이 하나도 없는 교사가 있습니다: ' + Common.escapeHtml(zeroT.map(function (r) { return r.t.name; }).join(', ')) + ' (맞다면 그대로 진행해도 됩니다)</p>') +
++    var capIssues = vol.capacityIssues || [];
++    var c3ok = zeroT.length === 0 && capIssues.length === 0;
++    var c3Html = capIssues.map(function (ci) {
++      var own = rows.filter(function (a) { return a.teacherId === ci.teacherId; });
++      return '<p class="s6-hint" style="color:var(--danger);">✗ ' + Common.escapeHtml(ci.detail) + '. 아래에서 몇 개를 다른 교사에게 옮기세요.</p>' +
++        '<div class="table-wrap"><table class="s6-table"><thead><tr><th>' + Common.escapeHtml(ci.name) + ' 선생님 수업</th><th>다른 교사에게 옮기기</th></tr></thead><tbody>' +
++        own.map(function (a) {
++          return '<tr><td>' + Common.escapeHtml(a.classId + ' ' + a.subject) + ' <span class="muted">' + (Number(a.weeklyHours) || 0) + 'h</span></td>' +
++            '<td>' + teacherSelect(a, '그대로 두기', ci.teacherId) + '</td></tr>';
++        }).join('') + '</tbody></table></div>';
++    }).join('') + (zeroT.length === 0 ? '' : '<p class="s6-hint">수업이 하나도 없는 교사가 있습니다: ' + Common.escapeHtml(zeroT.map(function (r) { return r.t.name; }).join(', ')) + ' (맞다면 그대로 진행해도 됩니다)</p>') +
+       '<div class="table-wrap"><table class="s6-table"><thead><tr><th>교사</th><th>담당 반</th><th>주당 시수 (항목)</th><th>평균 대비</th></tr></thead><tbody>' +
+       c3Rows.map(function (r) {
+         return '<tr><td><strong>' + Common.escapeHtml(r.t.name) + '</strong></td>' +
+@@ -2318,11 +2330,11 @@
+     };
+     box.innerHTML =
+       '<div class="s6-head"><h3>이 단계에서는 아래 3가지만 확인하세요</h3>' +
+-        '<span class="s6-total ' + (allOk ? 'ok' : 'bad') + '">' + (allOk ? '모두 통과 · 다음 단계로 가세요' : '고칠 것 ' + Math.max(1, badCls.length + semMsgs.length + problems.length) + '건') + '</span></div>' +
++        '<span class="s6-total ' + (allOk ? 'ok' : 'bad') + '">' + (allOk ? '모두 통과 · 다음 단계로 가세요' : '고칠 것 ' + Math.max(1, badCls.length + semMsgs.length + problems.length + capIssues.length) + '건') + '</span></div>' +
+       section(c1ok, '①', '학급마다 주 ' + targetWk + '시간이 맞나요?', c1Html) +
+       section(c2ok, '②', '수업마다 담당 교사가 1명씩 있나요?' + (c2ok ? '' : ' (빠짐 ' + nMissing + ' · 겹침 ' + nDup + ')'), c2Html || '<span class="muted">빠짐·겹침 없음</span>') +
+-      section(c3ok, '③', '교사별 시수가 적당한가요?', c3Html, true) +
+-      '<div class="s6-foot"><span>①·②가 ✓이어야 ⑦단계에서 확정할 수 있습니다.</span>' +
++      section(c3ok, '③', '교사별 시수가 적당한가요?', c3Html, capIssues.length === 0) +
++      '<div class="s6-foot"><span>①·②가 ✓이고 ③에 빨간 줄(일주일 칸보다 많은 교사)이 없어야 다음 단계로 갈 수 있습니다.</span>' +
+         '<button type="button" id="btn-s6-save" class="btn btn-sm btn-secondary">지금 저장</button></div>';
+ 
+     box.querySelectorAll('select[data-s6-assign]').forEach(function (sel) {
+@@ -2812,29 +2824,62 @@
+     var lockedSlots = (state.baseTimetable || []).filter(function (s) { return s.locked; });
+     var dayPeriods = (state.settings && state.settings.dayPeriods) || Core.DEFAULT_DAY_PERIODS;
+     var useFixed = Boolean(document.getElementById('chk-apply-fixed-slots') && document.getElementById('chk-apply-fixed-slots').checked);
+-    var res = Core.generateTimetableSA({
+-      teachers: state.teachers,
+-      classes: state.classes,
+-      assignments: state.assignments,
+-      lockedSlots: useFixed ? [] : lockedSlots,
+-      fixedSlots: useFixed ? (state.fixedSlots || Shared.DEFAULT_FIXED_SLOTS) : undefined,
+-      dayPeriods: dayPeriods,
+-      maxIterations: 4000
+-    });
++    // 지금 학기 수업만 넣는다 (다른 학기 행까지 넣으면 학급당 66시간이 33칸에 몰린다)
++    var curSem = (state.settings && Number(state.settings.activeSemester)) || 1;
++    var semAssigns = (state.assignments || []).filter(function (a) { return !a.semester || Number(a.semester) === curSem; });
++    var runOnce = function () {
++      return Core.generateTimetableSA({
++        teachers: state.teachers,
++        classes: state.classes,
++        assignments: semAssigns,
++        lockedSlots: useFixed ? [] : lockedSlots,
++        fixedSlots: useFixed ? (state.fixedSlots || Shared.DEFAULT_FIXED_SLOTS) : undefined,
++        semester: curSem,
++        dayPeriods: dayPeriods,
++        maxIterations: 4000
++      });
++    };
++    var res = runOnce();
++    // 무작위 탐색이라 가끔 교사 중복이 남는다: 풀 수 있는 입력이면 몇 번 더 돌려 가장 좋은 결과를 쓴다
++    for (var tries = 1; tries < 5 && res.evaluation.breakdown.teacherConflictCount > 0 && !(res.capacityIssues || []).length; tries++) {
++      var again = runOnce();
++      if (again.evaluation.cost < res.evaluation.cost) res = again;
++    }
+     lastGeneratedSA = res;
+     var out = document.getElementById('sa-result-box');
+     var b = res.evaluation.breakdown;
++    var capIssues = res.capacityIssues || [];
++    var unplaced = res.unplaced || [];
++    var blocking = b.teacherConflictCount > 0 || unplaced.length > 0;
+     if (out) {
++      var line = function (ok, text) {
++        return '<div style="color:' + (ok ? 'var(--success, #15803d)' : 'var(--danger)') + ';">' + (ok ? '✓ ' : '✗ ') + text + '</div>';
++      };
++      var fixHtml = '';
++      if (capIssues.length) {
++        fixHtml += '<div style="margin-top:6px;"><strong>왜 겹치나요?</strong> 한 교사의 주당 수업이 일주일 칸 수보다 많아 어떤 방법으로도 겹침을 없앨 수 없습니다.</div>' +
++          capIssues.map(function (ci) { return '<div>· ' + Common.escapeHtml(ci.detail) + '</div>'; }).join('') +
++          '<div>→ ⑥ 검토·수정에서 해당 교사의 수업 일부를 다른 교사에게 옮긴 뒤 다시 만드세요.</div>';
++      } else if (b.teacherConflictCount > 0) {
++        fixHtml += '<div style="margin-top:6px;">→ [시간표 만들기]를 한 번 더 누르면 다른 배치를 시도합니다. 계속 남으면 출강 불가 요일이 많은 교사의 수업을 줄여 보세요.</div>';
++      }
++      if (unplaced.length) {
++        fixHtml += '<div style="margin-top:6px;">칸이 모자라 못 넣은 수업: ' + Common.escapeHtml(unplaced.map(function (u) { return u.classId + ' ' + u.subject; }).join(', ')) +
++          ' → 학급 주당 시수와 요일별 교시 수(고정 칸·교시 설정)를 맞추세요.</div>';
++      }
+       out.innerHTML =
+-        '<div><strong>총 비용(Cost): ' + res.evaluation.cost + '</strong> (반복 ' + res.iterations + '회)</div>' +
+-        '<div class="muted">교사 중복: ' + b.teacherConflictCount +
+-        ' | 순회/배제 위반: ' + b.unavailableCount +
+-        ' | 3연강 초과: ' + b.consecutiveOver3Count +
+-        ' | 동일반·일 교사중복: ' + (b.sameClassSameDayTeacherCount || 0) +
+-        ' | 일일 시수 편차: ' + b.dailyVarianceScore + '</div>';
++        line(b.teacherConflictCount === 0, '같은 시간에 두 반에 들어가는 교사: ' + b.teacherConflictCount + '건') +
++        line(b.unavailableCount === 0, '출강 불가 요일·제외 시간 위반: ' + b.unavailableCount + '건') +
++        line(unplaced.length === 0, '못 넣은 수업: ' + unplaced.length + '시간') +
++        fixHtml +
++        '<div class="muted" style="margin-top:6px;">참고(줄이면 좋음): 4연강 이상 ' + b.consecutiveOver3Count +
++        ' · 같은 반에 하루 2번 이상 들어가는 교사 ' + (b.sameClassSameDayTeacherCount || 0) +
++        ' (한 반에서 주 5시간 넘게 가르치는 교사는 피할 수 없음) · 요일별 수업 수 고르기 ' + b.dailyVarianceScore +
++        ' · 총점 ' + res.evaluation.cost + ' (낮을수록 좋음)</div>' +
++        (blocking ? '<div style="margin-top:6px;"><strong>✗ 표시가 있어 반영할 수 없습니다.</strong></div>' : '');
+     }
+     var applyBtn = document.getElementById('btn-apply-sa');
+-    if (applyBtn) applyBtn.disabled = false;
++    if (applyBtn) applyBtn.disabled = blocking;
+ 
+     var previewWrap = document.getElementById('sa-preview-wrap');
+     var previewSel = document.getElementById('sa-preview-class-select');
+@@ -2846,7 +2891,11 @@
+       renderSAPreview();
+     }
+ 
+-    Common.showToast('시간표 만들기가 완료되었습니다. 아래 미리보기를 검토 후 반영하세요.', 'success');
++    if (blocking) {
++      Common.showToast('시간표를 만들었지만 ✗ 문제가 남아 반영할 수 없습니다. 결과 상자의 안내를 확인하세요.', 'error');
++    } else {
++      Common.showToast('시간표 만들기가 완료되었습니다. 아래 미리보기를 검토 후 반영하세요.', 'success');
++    }
+   }
+ 
+   function renderSAPreview() {
+--- a/test/e2e.spec.js
++++ b/test/e2e.spec.js
+@@ -294,7 +294,13 @@
+     for (let guard = 0; guard < 80; guard++) {
+       const sel = page.locator('#step6-review-card select[data-s6-assign]').first();
+       if (!(await sel.count())) break;
+-      const v = await sel.evaluate(e => (e.querySelector('optgroup[label="이 과목 교사"] option') || e.querySelectorAll('option')[1]).value);
++      // 이 과목 교사 중에서 돌아가며 고른다 (한 교사에게 몰면 주 33칸을 넘어 ③에서 막히는 것이 정상)
++      const v = await sel.evaluate((e, g) => {
++        const subj = Array.from(e.querySelectorAll('optgroup[label="이 과목 교사"] option'));
++        const all = Array.from(e.querySelectorAll('option')).filter(o => o.value);
++        const pool = subj.length ? subj : all;
++        return pool[g % pool.length].value;
++      }, guard);
+       await sel.selectOption(v);
+     }
+     await page.waitForFunction(() => document.getElementById('step6-review-card').innerText.includes('모두 통과'));
+@@ -379,7 +385,7 @@
+     });
+     await page.click('#btn-run-sa');
+     await page.waitForFunction(() => {
+-      return document.getElementById('sa-result-box').innerText.includes('총 비용(Cost)');
++      return document.getElementById('sa-result-box').innerText.includes('같은 시간에 두 반에 들어가는 교사');
+     });
+     await page.waitForSelector('#sa-preview-wrap:not(.hidden)');
+     const saPreviewRows = await page.locator('#sa-preview-body tr').count();
+--- a/test/run_tests.js
++++ b/test/run_tests.js
+@@ -1500,7 +1500,42 @@
+   assert.strictEqual(dedupOut.removedCount, 1, '중복 1건 제거');
+   assert.strictEqual(dedupOut.cleaned.find(a => a.classId === '1-1' && a.subject === '과학').weeklyHours, 99, '최신 버전 유지');
+ 
+-  console.log('\n[PASS] 모든 자동화 테스트(41개 시나리오) 통과! (55개 파일 통합: ' + elapsedMs + 'ms)');
++  console.log('42. ⑧ 시간표 만들기: 교사 주당시수 > 주간 칸 사전 경고 · 창체 고정 칸 이중배치 방지 · 못 넣은 수업 보고 검증...');
++  const dp42 = { '월': 7, '화': 7, '수': 6, '목': 7, '금': 6 }; // 33칸
++  const cls42 = [{ id: '1-1', grade: 1 }, { id: '2-1', grade: 2 }];
++  const t42 = [{ id: 'TA', name: '가교사' }, { id: 'TB', name: '나교사' }, { id: 'TC', name: '다교사', unavailableSlots: ['월', '화'] }];
++  const mk42 = (cid, subj, tid, h, extra) => Object.assign({ id: cid + '_' + subj, classId: cid, subject: subj, teacherId: tid, weeklyHours: h, semester: 1 }, extra || {});
++  // TA 18+17 = 35시간 > 33칸 → 반드시 겹침, 사전 경고 필요
++  const over42 = [mk42('1-1', '국어', 'TA', 18), mk42('1-1', '수학', 'TB', 15), mk42('2-1', '국어', 'TA', 17), mk42('2-1', '수학', 'TB', 16)];
++  const cap42 = Core.computeTeacherCapacityIssues(t42, over42, dp42);
++  assert.strictEqual(cap42.length, 1, 'TA 1명만 초과');
++  assert.strictEqual(cap42[0].hours, 35);
++  assert.strictEqual(cap42[0].capacity, 33);
++  // 출강 불가(월·화)인 TC는 6+7+6=19칸만 가능
++  assert.strictEqual(Core.computeTeacherCapacityIssues(t42, [mk42('1-1', '과학', 'TC', 20)], dp42)[0].capacity, 19, '출강 불가 요일은 칸에서 뺌');
++  const vol42 = Core.validateSchoolTotalVolume({ classes: cls42, teachers: t42, assignments: over42, settings: { activeSemester: 1, dayPeriods: dp42 } });
++  assert.strictEqual(vol42.ok, false, '교사 초과가 있으면 ⑥·⑦ 검사도 막아야 함');
++  assert.ok(vol42.causeMessages.some(m => m.indexOf('가교사 주 35시간 > 수업 가능 33칸') !== -1), '원인 문구: ' + vol42.causeMessages.join(' / '));
++  const sa42 = Core.generateTimetableSA({ teachers: t42, classes: cls42, assignments: over42, dayPeriods: dp42, maxIterations: 300 });
++  assert.strictEqual(sa42.capacityIssues.length, 1, '생성 결과에도 초과 교사 보고');
++
++  // 창체(고정) 2시간 + 고정 칸(수6·목7) 2칸 → 창체가 두 번 놓이지 않고 33칸에 정확히 들어가야 함
++  const fx42 = [{ dayOfWeek: '수', period: 6, grade: 'all', semester: 'all', content: '창체' }, { dayOfWeek: '목', period: 7, grade: 'all', semester: 'all', content: '창체' }];
++  const ok42 = [mk42('1-1', '국어', 'TA', 16), mk42('1-1', '수학', 'TB', 15), mk42('1-1', '창체(고정)', 'TA', 2, { category: '창체' }),
++    mk42('2-1', '국어', 'TB', 16), mk42('2-1', '수학', 'TA', 15), mk42('2-1', '창체(고정)', 'TB', 2, { category: '창체' })];
++  const sa42b = Core.generateTimetableSA({ teachers: t42, classes: cls42, assignments: ok42, fixedSlots: fx42, semester: 1, dayPeriods: dp42, maxIterations: 300 });
++  assert.strictEqual(sa42b.unplaced.length, 0, '창체를 고정 칸과 이중으로 놓지 않으면 못 넣은 수업 0: ' + JSON.stringify(sa42b.unplaced));
++  ['1-1', '2-1'].forEach(cid => {
++    const cells = sa42b.baseTimetable.filter(s => s.classId === cid);
++    assert.strictEqual(cells.length, 33, cid + ' 33칸');
++    assert.strictEqual(cells.filter(s => String(s.subject).indexOf('창체') !== -1).length, 2, cid + ' 창체 2칸(고정 칸만)');
++    assert.strictEqual(cells.filter(s => s.subject === '국어').length + cells.filter(s => s.subject === '수학').length, 31, cid + ' 교과 31칸 모두 배치');
++  });
++  // 칸보다 수업이 많으면 조용히 버리지 않고 unplaced로 보고
++  const sa42c = Core.generateTimetableSA({ teachers: t42, classes: [cls42[0]], assignments: [mk42('1-1', '국어', 'TA', 20), mk42('1-1', '수학', 'TB', 15)], dayPeriods: dp42, maxIterations: 50 });
++  assert.strictEqual(sa42c.unplaced.length, 2, '35시간 중 33칸만 들어가고 2시간은 보고');
++
++  console.log('\n[PASS] 모든 자동화 테스트(42개 시나리오) 통과! (55개 파일 통합: ' + elapsedMs + 'ms)');
+ }
+ 
+ run().catch(err => {

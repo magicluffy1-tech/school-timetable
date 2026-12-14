@@ -1,0 +1,713 @@
+--- a/src/staff.js
++++ b/src/staff.js
+@@ -1617,6 +1617,7 @@
+ 
+     // 1-2. 교사별 · 학년별 주당 시수 매트릭스
+     renderTeacherGradeMatrix(teachers, classes, assignments);
++    renderStep6Review();
+     renderTotalVolumePanel();
+     renderStep5UploadRoundtrip();
+     renderMasterAssignmentsAndEnd();
+@@ -2138,38 +2139,41 @@
+       grades.map(function (g) {
+         return '<th>' + g + '학년 (총 ' + (classesByGrade[g] || []).length + '반)<br><span class="muted">담당 반 체크 × 반당시수</span></th>';
+       }).join('') +
+-      '<th>고정 칸(창체·스클)</th><th>주당 합계 / 1학기 총시수</th>';
++      '<th>고정 칸(창체·스클)</th><th>주당 합계</th>';
+ 
+     var curSemTbl = (state.settings && Number(state.settings.activeSemester)) || 1;
+     body.innerHTML = teachers.map(function (t) {
+       var gp = t.gradePlan || {};
+       var gradeCells = grades.map(function (g) {
+         var gClasses = classesByGrade[g] || [];
++        // 체크 표시는 저장된 gradePlan이 아니라 실제 수업배정(담당 교사)에서 읽는다 (화면과 실제가 어긋나지 않게)
++        var curSemMx = (state.settings && Number(state.settings.activeSemester)) || 1;
+         var matching = assignments.filter(function (a) {
+-          return a.teacherId === t.id && Number(a.grade) === g;
++          return a.teacherId === t.id && Number(a.grade) === g && (!a.semester || Number(a.semester) === curSemMx);
+         });
+-        var selectedIds = (gp[g] && Array.isArray(gp[g].classIds))
+-          ? gp[g].classIds
+-          : matching.map(function (a) { return a.classId; });
+-        var hrs = gp[g] ? Number(gp[g].hoursPerClass) : (matching[0] ? Number(matching[0].weeklyHours) : 0);
++        var selectedIds = matching.map(function (a) { return a.classId; });
+ 
+         var checkboxes = gClasses.map(function (cls) {
+           var checked = selectedIds.indexOf(cls.id) !== -1 ? ' checked' : '';
+-          return '<label style="display:inline-flex;align-items:center;gap:2px;margin-right:5px;font-size:0.78rem;cursor:pointer;">' +
++          var clsH = matching.filter(function (a) { return a.classId === cls.id; })
++            .reduce(function (s, a) { return s + (Number(a.weeklyHours) || 0); }, 0);
++          return '<label style="display:inline-flex;align-items:center;gap:2px;margin-right:6px;font-size:0.8rem;cursor:pointer;">' +
+             '<input type="checkbox" data-tg-cls="' + t.id + '" data-tg-grade="' + g + '" value="' + Common.escapeHtml(cls.id) + '"' + checked + ' />' +
+-            cls.classNum + '반</label>';
++            cls.classNum + '반' + (clsH ? ' <span class="muted">(' + clsH + 'h)</span>' : '') + '</label>';
+         }).join('');
+ 
++        // 시수는 ②단계 편제에서 정해지므로 여기서는 읽기 전용으로만 보여 준다
+         return '<td style="text-align:left;min-width:150px;">' +
+-          '<div style="display:flex;flex-wrap:wrap;gap:2px;margin-bottom:4px;">' + (checkboxes || '<span class="muted">-</span>') + '</div>' +
+-          '<div>반당 <input type="number" min="0" max="12" class="input" data-tg-hrs="' + t.id + '" data-tg-grade="' + g + '" value="' + hrs + '" style="width:52px;padding:2px 4px;" />h</div>' +
++          '<div style="display:flex;flex-wrap:wrap;gap:2px;">' + (checkboxes || '<span class="muted">-</span>') + '</div>' +
+           '</td>';
+       }).join('');
+ 
+       var bd = Core.computeTeacherActualHoursBreakdown ? Core.computeTeacherActualHoursBreakdown(state, t.id, curSemTbl) : null;
+-      var subjSumH = bd ? (bd.subjectHours + bd.topicChoiceHours + (bd.schoolAutonomyHours || 0)) : 0;
+-      var fixedCrH = bd ? bd.creativeHours : 0;
+-      var fixedSpH = bd ? bd.sportsHours : 0;
++      // core.js는 항목별 시수를 bd.items 안에 담아 돌려준다 (예전 코드는 bd.subjectHours를 읽어 undefined/NaN이 표시됨)
++      var bdItems = (bd && bd.items) || {};
++      var subjSumH = bd ? (Number(bd.actualSubjectTotal) || 0) : 0;
++      var fixedCrH = Number(bdItems.creativeHours) || 0;
++      var fixedSpH = Number(bdItems.sportsHours) || 0;
+       var fixedSumH = fixedCrH + fixedSpH;
+       var wkTotal = bd ? bd.total : 0;
+ 
+@@ -2179,91 +2183,285 @@
+         gradeCells +
+         '<td>창체 ' + fixedCrH + ' + 스클 ' + fixedSpH + '</td>' +
+         '<td>' +
+-          '<span class="badge badge-primary">교과 ' + subjSumH + 'h + 고정 ' + fixedSumH + 'h = ' + wkTotal + 'h/주</span> ' +
+-          '<span class="muted">(1학기 ' + (wkTotal * 17) + 'h)</span>' +
++          '<span class="badge badge-primary">교과 ' + subjSumH + 'h + 고정 ' + fixedSumH + 'h = ' + wkTotal + 'h/주</span>' +
+         '</td>' +
+         '</tr>';
+     }).join('');
+   }
+ 
++  // ===== ⑥ 검토·수정: 점검 3칸 카드 (2026-12-10 Claude 추가) =====
++  // ① 학급별 주 33시간 ② 수업마다 담당 교사 1명(빠짐·겹침 0) ③ 교사별 시수 — 셋 다 ✓이면 ⑦ 확정 가능.
++  // 고치는 곳도 이 카드 안에 둔다(예전에는 ⑦에서 '미배정 14행'으로 막혀도 고칠 곳이 보이지 않았음).
++  function step6IsFixed(a) {
++    return a.category === '창체' || a.subject === '창체(고정)' || a.subject === '스포츠클럽' || a.locked === true;
++  }
++
++  function renderStep6Review() {
++    var box = document.getElementById('step6-review-card');
++    if (!box || !state) return;
++    var curSem = (state.settings && Number(state.settings.activeSemester)) || 1;
++    var targetWk = (state.settings && Number(state.settings.weeklyTargetHours)) || 33;
++    var norm = function (x) {
++      var v = String(x || '').trim();
++      return (v && Shared.normalizeSubjectName) ? Shared.normalizeSubjectName(v, state.curriculum) : v;
++    };
++    var classes = (state.classes || []).filter(function (c) { return c.isActive !== false; });
++    var teachers = (state.teachers || []).filter(function (t) { return t && t.isActive !== false; });
++    var rows = (state.assignments || []).filter(function (a) { return !a.semester || Number(a.semester) === curSem; });
++
++    // 같은 반·같은 과목 묶음 (점검 기준은 core.validateSchoolTotalVolume 과 같음)
++    var groups = {};
++    var groupOrder = [];
++    rows.forEach(function (a) {
++      var k = a.classId + '__' + a.subject;
++      if (!groups[k]) { groups[k] = []; groupOrder.push(k); }
++      groups[k].push(a);
++    });
++
++    // ① 학급별 주당 시수
++    var clsWk = {};
++    classes.forEach(function (c) { clsWk[c.id] = 0; });
++    groupOrder.forEach(function (k) {
++      var rep = groups[k][0];
++      if (clsWk[rep.classId] !== undefined) clsWk[rep.classId] += Number(rep.weeklyHours) || 0;
++    });
++    var badCls = classes.filter(function (c) { return clsWk[c.id] !== targetWk; });
++    // ⑦ 확정과 같은 검사기를 함께 써서 '여기선 통과, ⑦에선 막힘'이 없게 한다
++    var vol = Core.validateSchoolTotalVolume ? Core.validateSchoolTotalVolume(state) : { ok: true, causeMessages: [], explainedDifferences: [] };
++    var semMsgs = (vol.causeMessages || []).filter(function (m) { return m.indexOf('학기 시수') !== -1; });
++    var semExplained = (vol.explainedDifferences || []).filter(function (e) { return e.type === '학기 시수'; });
++    var c1ok = classes.length > 0 && badCls.length === 0 && semMsgs.length === 0;
++    var c1Html = '<div class="s6-chips">' + classes.map(function (c) {
++      var ok = clsWk[c.id] === targetWk;
++      return '<span class="s6-chip' + (ok ? '' : ' bad') + '">' + Common.escapeHtml(c.id) + ' ' + clsWk[c.id] + '/' + targetWk + '</span>';
++    }).join('') + '</div>' +
++      semMsgs.map(function (m) { return '<p class="s6-hint" style="color:var(--danger);margin-top:6px;">✗ ' + Common.escapeHtml(m) + '</p>'; }).join('') +
++      semExplained.map(function (e) { return '<p class="s6-hint" style="margin-top:6px;">학기 시수 참고(허용): ' + Common.escapeHtml(e.detail) + '</p>'; }).join('') +
++      (c1ok ? '' : '<p class="s6-hint" style="margin-top:8px;">수업 목록이 편제와 다릅니다. 담당 교사는 그대로 두고 편제대로 목록을 다시 만들 수 있습니다. ' +
++        '<button type="button" id="btn-s6-rebuild" class="btn btn-sm btn-secondary">편제대로 수업 목록 다시 만들기</button></p>');
++
++    // ② 빠짐(담당 없음)·겹침(2명 이상)
++    var subjSum = Core.summarizeTeachersBySubject ? Core.summarizeTeachersBySubject(teachers, state.curriculum || []) : [];
++    var candMap = {};
++    subjSum.forEach(function (x) { candMap[x.subject] = x.teacherIds || []; });
++    var problems = [];
++    groupOrder.forEach(function (k) {
++      var grp = groups[k];
++      var assigned = grp.filter(function (a) { return a.teacherId; });
++      var empty = grp.filter(function (a) { return !a.teacherId; });
++      var special = assigned.length > 1 && assigned.every(function (a) {
++        return ['분반', '코티칭', '합반', '이동수업'].indexOf(a.operationType || '일반') !== -1;
++      });
++      if (assigned.length > 1 && !special) problems.push({ kind: 'dup', grp: grp, assigned: assigned });
++      else if (empty.length && assigned.length) problems.push({ kind: 'leftover', grp: grp, empty: empty, assigned: assigned });
++      else if (empty.length) empty.forEach(function (a) { problems.push({ kind: 'missing', a: a }); });
++    });
++    var c2ok = problems.length === 0;
++    var nMissing = problems.filter(function (x) { return x.kind === 'missing'; }).length;
++    var nDup = problems.length - nMissing;
++    var c2Html = c2ok ? '' :
++      '<p class="s6-hint">빨간 줄만 고치면 됩니다. 고친 내용은 [반영하고 다음 단계 ▶] 또는 [지금 저장]을 누를 때 저장됩니다.</p>' +
++      '<div class="table-wrap"><table class="s6-table"><thead><tr><th>학급 · 과목</th><th>문제</th><th>고치기</th></tr></thead><tbody>' +
++      problems.map(function (pb) {
++        if (pb.kind === 'missing') {
++          var a = pb.a;
++          var cands = candMap[norm(a.department || a.subject)] || [];
++          var others = teachers.filter(function (t) { return cands.indexOf(t.id) === -1; });
++          var opts = '<option value="">담당 교사 선택</option>' +
++            (cands.length ? '<optgroup label="이 과목 교사">' + cands.map(function (tid) {
++              return '<option value="' + Common.escapeHtml(tid) + '">' + Common.escapeHtml(teacherName(tid)) + '</option>';
++            }).join('') + '</optgroup>' : '') +
++            '<optgroup label="다른 교사">' + others.map(function (t) {
++              return '<option value="' + Common.escapeHtml(t.id) + '">' + Common.escapeHtml(t.name) + '</option>';
++            }).join('') + '</optgroup>';
++          return '<tr><td><strong>' + Common.escapeHtml(a.classId + ' ' + a.subject) + '</strong> <span class="muted">' + (Number(a.weeklyHours) || 0) + 'h</span></td>' +
++            '<td><span class="s6-chip bad">담당 없음</span></td>' +
++            '<td><select class="select" data-s6-assign="' + Common.escapeHtml(a.id) + '">' + opts + '</select></td></tr>';
++        }
++        var rep = pb.grp[0];
++        var label = '<td><strong>' + Common.escapeHtml(rep.classId + ' ' + rep.subject) + '</strong> <span class="muted">' + (Number(rep.weeklyHours) || 0) + 'h</span></td>';
++        if (pb.kind === 'leftover') {
++          return '<tr>' + label + '<td><span class="s6-chip bad">빈 줄이 남음</span> <span class="muted">이미 ' + Common.escapeHtml(pb.assigned.map(function (x) { return teacherName(x.teacherId); }).join('·')) + ' 담당</span></td>' +
++            '<td><button type="button" class="btn btn-sm btn-secondary" data-s6-drop-empty="' + Common.escapeHtml(rep.classId + '__' + rep.subject) + '">빈 줄 지우기</button></td></tr>';
++        }
++        return '<tr>' + label + '<td><span class="s6-chip bad">겹침</span> <span class="muted">' + Common.escapeHtml(pb.assigned.map(function (x) { return teacherName(x.teacherId); }).join('·')) + ' 모두 지정</span></td>' +
++          '<td>' + pb.assigned.map(function (x) {
++            return '<button type="button" class="btn btn-sm btn-secondary" style="margin:2px;" data-s6-keep="' + Common.escapeHtml(x.id) + '">' + Common.escapeHtml(teacherName(x.teacherId)) + '만 남기기</button>';
++          }).join('') + '<div class="muted" style="font-size:0.78rem;">분반·코티칭이면 세부 편집에서 운영형태를 바꾸세요.</div></td></tr>';
++      }).join('') + '</tbody></table></div>';
++
++    // ③ 교사별 실제 시수 (평균과 비교)
++    var c3Rows = teachers.map(function (t) {
++      var bd = Core.computeTeacherActualHoursBreakdown ? Core.computeTeacherActualHoursBreakdown(state, t.id, curSem) : null;
++      var clsList = rows.filter(function (a) { return a.teacherId === t.id && !step6IsFixed(a); })
++        .map(function (a) { return a.classId; })
++        .filter(function (v, i, arr) { return arr.indexOf(v) === i; });
++      return {
++        t: t, total: bd ? bd.total : 0, text: bd ? bd.breakdownText : '', diff: bd ? bd.diffLabel : '', cls: clsList
++      };
++    });
++    var zeroT = c3Rows.filter(function (r) { return r.total === 0; });
++    var c3ok = zeroT.length === 0;
++    var c3Html = (c3ok ? '' : '<p class="s6-hint">수업이 하나도 없는 교사가 있습니다: ' + Common.escapeHtml(zeroT.map(function (r) { return r.t.name; }).join(', ')) + ' (맞다면 그대로 진행해도 됩니다)</p>') +
++      '<div class="table-wrap"><table class="s6-table"><thead><tr><th>교사</th><th>담당 반</th><th>주당 시수 (항목)</th><th>평균 대비</th></tr></thead><tbody>' +
++      c3Rows.map(function (r) {
++        return '<tr><td><strong>' + Common.escapeHtml(r.t.name) + '</strong></td>' +
++          '<td>' + Common.escapeHtml(r.cls.join(', ') || '-') + '</td>' +
++          '<td><strong>' + r.total + 'h</strong> <span class="muted">' + Common.escapeHtml(r.text) + '</span></td>' +
++          '<td>' + Common.escapeHtml(r.diff || '-') + '</td></tr>';
++      }).join('') + '</tbody></table></div>';
++
++    var allOk = c1ok && c2ok && Boolean(vol.ok);
++    var section = function (ok, n, title, body, warnOnly) {
++      var cls = ok ? 'ok' : (warnOnly ? 'ok' : 'bad');
++      return '<div class="s6-check ' + cls + '"><div class="s6-check-title"><span class="s6-mark">' + (ok ? '✓' : (warnOnly ? '!' : '✗')) + '</span>' + n + ' ' + title + '</div>' + body + '</div>';
++    };
++    box.innerHTML =
++      '<div class="s6-head"><h3>이 단계에서는 아래 3가지만 확인하세요</h3>' +
++        '<span class="s6-total ' + (allOk ? 'ok' : 'bad') + '">' + (allOk ? '모두 통과 · 다음 단계로 가세요' : '고칠 것 ' + Math.max(1, badCls.length + semMsgs.length + problems.length) + '건') + '</span></div>' +
++      section(c1ok, '①', '학급마다 주 ' + targetWk + '시간이 맞나요?', c1Html) +
++      section(c2ok, '②', '수업마다 담당 교사가 1명씩 있나요?' + (c2ok ? '' : ' (빠짐 ' + nMissing + ' · 겹침 ' + nDup + ')'), c2Html || '<span class="muted">빠짐·겹침 없음</span>') +
++      section(c3ok, '③', '교사별 시수가 적당한가요?', c3Html, true) +
++      '<div class="s6-foot"><span>①·②가 ✓이어야 ⑦단계에서 확정할 수 있습니다.</span>' +
++        '<button type="button" id="btn-s6-save" class="btn btn-sm btn-secondary">지금 저장</button></div>';
++
++    box.querySelectorAll('select[data-s6-assign]').forEach(function (sel) {
++      sel.addEventListener('change', function () {
++        var aid = sel.getAttribute('data-s6-assign');
++        var aObj = (state.assignments || []).find(function (x) { return x.id === aid; });
++        if (!aObj || !sel.value) return;
++        aObj.teacherId = sel.value;
++        if (!state.adminNegotiationSelections) state.adminNegotiationSelections = {};
++        state.adminNegotiationSelections[aid] = sel.value;
++        renderMasterData();
++      });
++    });
++    box.querySelectorAll('[data-s6-drop-empty]').forEach(function (btn) {
++      btn.addEventListener('click', function () {
++        var key = btn.getAttribute('data-s6-drop-empty');
++        state.assignments = (state.assignments || []).filter(function (a) {
++          var inSem = !a.semester || Number(a.semester) === curSem;
++          return !(inSem && !a.teacherId && (a.classId + '__' + a.subject) === key);
++        });
++        renderMasterData();
++      });
++    });
++    box.querySelectorAll('[data-s6-keep]').forEach(function (btn) {
++      btn.addEventListener('click', function () {
++        var keepId = btn.getAttribute('data-s6-keep');
++        var keep = (state.assignments || []).find(function (a) { return a.id === keepId; });
++        if (!keep) return;
++        state.assignments = (state.assignments || []).filter(function (a) {
++          if (a.id === keepId) return true;
++          var inSem = !a.semester || Number(a.semester) === curSem;
++          return !(inSem && a.classId === keep.classId && a.subject === keep.subject);
++        });
++        renderMasterData();
++      });
++    });
++    var rebuildBtn = document.getElementById('btn-s6-rebuild');
++    if (rebuildBtn) {
++      rebuildBtn.addEventListener('click', async function () {
++        await regenerateAssignmentsFromCurriculum('⑥ 편제대로 다시 만들기', true);
++        renderAll();
++        Common.showToast('편제대로 수업 목록을 다시 만들었습니다. (이전 목록은 백업, 담당 교사는 유지)', 'success');
++      });
++    }
++    var saveBtn = document.getElementById('btn-s6-save');
++    if (saveBtn) {
++      saveBtn.addEventListener('click', async function () {
++        var r = await server.saveMasterData({ teachers: state.teachers, assignments: state.assignments });
++        if (!r || !r.ok) { Common.showToast((r && r.error) || '저장에 실패했습니다.', 'error'); return; }
++        state = r.data;
++        renderAll();
++        Common.showToast('⑥단계 수정 내용을 저장했습니다.', 'success');
++      });
++    }
++  }
++
++  // ② 반영과 ⑥ [편제대로 다시 만들기]가 함께 쓰는 수업배정 재생성: 백업 → 편제 기준 재생성(담당 교사 유지) → 저장
++  async function regenerateAssignmentsFromCurriculum(reason, keepBaseTimetable) {
++    var curSem2 = (state.settings && Number(state.settings.activeSemester)) || 1;
++    var yr2 = (state.settings && state.settings.schoolYear) || '2027';
++    var prevAssigns2 = Shared.clone(state.assignments || []);
++    if (!Array.isArray(state.assignmentBackups)) state.assignmentBackups = [];
++    if (prevAssigns2.length > 0) {
++      state.assignmentBackups.push({ backedUpAt: new Date().toISOString(), reason: reason, items: prevAssigns2 });
++    }
++    var regenerated2 = Core.buildAssignmentsFromCurriculumForSchool(
++      state.curriculum, curSem2, state.classes, state.teachers,
++      {
++        schoolYear: yr2,
++        settings: state.settings,
++        gradeFixedSlots: (state.settings && state.settings.gradeFixedSlots) || {},
++        existingAssignments: prevAssigns2
++      }
++    );
++    var otherSem2 = prevAssigns2.filter(function (a) { return a.semester && Number(a.semester) !== curSem2; });
++    var payload2 = { classes: state.classes, assignments: otherSem2.concat(regenerated2) };
++    if (!keepBaseTimetable) payload2.baseTimetable = []; // ② 재반영은 기존처럼 기초 시간표도 비움
++    var mSave2 = await server.saveMasterData(payload2);
++    if (mSave2 && mSave2.ok) state = mSave2.data;
++    return mSave2;
++  }
++
++  // 담당 반 체크 → 수업배정의 '담당 교사'만 바꾼다. 줄을 새로 만들거나 지우지 않으므로 학급 합계(33)는 그대로 유지된다.
++  // (예전: 체크하면 같은 과목 줄을 하나 더 만들고, 체크를 풀면 줄을 지워 학급 합계가 40/33, 21/33처럼 깨졌음)
+   function handleApplyTeacherGradeHours() {
+     if (!state) return;
+     collectMasterEditsFromDOM();
+-
+-    var classesByGrade = {};
+-    (state.classes || []).forEach(function (c) {
+-      var g = Number(c.grade);
+-      if (!classesByGrade[g]) classesByGrade[g] = [];
+-      classesByGrade[g].push(c);
+-    });
++    var curSem = (state.settings && Number(state.settings.activeSemester)) || 1;
++    var norm = function (x) {
++      var v = String(x || '').trim();
++      return (v && Shared.normalizeSubjectName) ? Shared.normalizeSubjectName(v, state.curriculum) : v;
++    };
++    var isFixed = function (a) {
++      return a.category === '창체' || a.subject === '창체(고정)' || a.subject === '스포츠클럽' || a.locked === true;
++    };
++    var changed = 0;
++    var skipped = [];
+ 
+     (state.teachers || []).forEach(function (tObj) {
+       var tid = tObj.id;
++      var tSubjs = (Core.getTeacherSubjects ? Core.getTeacherSubjects(tObj, state.curriculum) : [tObj.subject]).map(norm);
+       var gradePlan = {};
+-      var subjectTotal = 0;
+-
+-      [1, 2, 3].forEach(function (grade) {
+-        var hrsEl = document.querySelector('#master-teacher-grade-body input[data-tg-hrs="' + tid + '"][data-tg-grade="' + grade + '"]');
+-        if (!hrsEl) return;
+-
+-        var selectedIds = [];
+-        document.querySelectorAll('#master-teacher-grade-body input[data-tg-cls="' + tid + '"][data-tg-grade="' + grade + '"]:checked').forEach(function (cb) {
+-          selectedIds.push(cb.value);
+-        });
+-
+-        var gradeClasses = classesByGrade[grade] || [];
+-        var hoursPerClass = Math.max(0, Number(hrsEl.value) || 0);
+-        gradePlan[grade] = {
+-          classIds: selectedIds,
+-          classCount: selectedIds.length,
+-          hoursPerClass: hoursPerClass
+-        };
+-        subjectTotal += selectedIds.length * hoursPerClass;
+-
+-        gradeClasses.forEach(function (cls) {
+-          var idx = -1;
+-          for (var i = 0; i < state.assignments.length; i++) {
+-            if (state.assignments[i].teacherId === tid && state.assignments[i].classId === cls.id) {
+-              idx = i;
+-              break;
+-            }
+-          }
+-          if (selectedIds.indexOf(cls.id) !== -1 && hoursPerClass > 0) {
+-            if (idx !== -1) {
+-              state.assignments[idx].weeklyHours = hoursPerClass;
+-            } else {
+-              var curSemAdd = (state.settings && Number(state.settings.activeSemester)) || 1;
+-              var yrAdd = (state.settings && state.settings.schoolYear) || '2027';
+-              var tSubjList = Core.getTeacherSubjects ? Core.getTeacherSubjects(tObj, state.curriculum) : [tObj.subject];
+-              var officialSubj = tSubjList[0] || tObj.subject;
+-              state.assignments.push({
+-                id: Core.makeAssignmentId ? Core.makeAssignmentId(yrAdd, curSemAdd, cls.id, officialSubj, state.curriculum) : nextAssignId('A_' + tid + '_' + cls.id),
+-                grade: grade,
+-                semester: curSemAdd,
+-                classId: cls.id,
+-                subject: officialSubj,
+-                department: officialSubj,
+-                teacherId: tid,
+-                weeklyHours: hoursPerClass,
+-                preferDouble: ['기술·가정', '미술', '체육'].indexOf(officialSubj) !== -1
+-              });
+-            }
+-          } else if (idx !== -1) {
+-            state.assignments.splice(idx, 1);
+-          }
++      document.querySelectorAll('#master-teacher-grade-body input[data-tg-cls="' + tid + '"]').forEach(function (cb) {
++        var clsId = cb.value;
++        var grade = Number(cb.getAttribute('data-tg-grade'));
++        var rows = (state.assignments || []).filter(function (a) {
++          return a.classId === clsId && !isFixed(a) && (!a.semester || Number(a.semester) === curSem);
+         });
++        var mine = rows.filter(function (a) { return a.teacherId === tid; });
++        if (cb.checked && mine.length === 0) {
++          var cand = rows.filter(function (a) { return tSubjs.indexOf(norm(a.department || a.subject)) !== -1; });
++          var take = cand.filter(function (a) { return !a.teacherId; });
++          if (!take.length) take = cand; // 빈 줄이 없으면 다른 교사에게서 넘겨받음
++          if (!take.length) skipped.push(tObj.name + ' ' + clsId);
++          take.forEach(function (a) { a.teacherId = tid; changed++; });
++        } else if (!cb.checked && mine.length > 0) {
++          mine.forEach(function (a) { a.teacherId = ''; changed++; }); // 줄은 남기고 '미배정'으로
++        }
++        if (!gradePlan[grade]) gradePlan[grade] = { classIds: [], classCount: 0, hoursPerClass: 0 };
++      });
++      (state.assignments || []).forEach(function (a) {
++        if (a.teacherId !== tid || (a.semester && Number(a.semester) !== curSem)) return;
++        var gp = gradePlan[Number(a.grade)];
++        if (!gp) return;
++        if (gp.classIds.indexOf(a.classId) === -1) gp.classIds.push(a.classId);
++        gp.classCount = gp.classIds.length;
++        gp.hoursPerClass = Math.max(gp.hoursPerClass, Number(a.weeklyHours) || 0);
+       });
+-
+       tObj.gradePlan = gradePlan;
+-      tObj.maxHours = subjectTotal + (Number(tObj.extraCreativeHours) || 0) + (Number(tObj.extraSportsHours) || 0);
++      if (Core.computeTeacherActualHoursBreakdown) {
++        tObj.maxHours = Core.computeTeacherActualHoursBreakdown(state, tid, curSem).total;
++      }
+     });
+ 
+     renderMasterData();
+-    var overlaps = Core.detectAssignmentOverlaps ? Core.detectAssignmentOverlaps(state.assignments, state.teachers) : [];
+-    if (overlaps.length > 0) {
+-      Common.showToast('배정은 반영되었으나 ' + overlaps[0].detail + ' (중복을 확인하세요)', 'warn');
++    if (skipped.length) {
++      Common.showToast('담당 과목 수업이 없는 반이라 지정하지 못했습니다: ' + skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? ' 외 ' + (skipped.length - 3) + '건' : ''), 'warn');
+     } else {
+-      Common.showToast('교사별 담당 반·시수 및 추가시수를 반영해 기준시수를 자동 산출했습니다. [기초자료 전체 저장]으로 확정하세요.', 'success');
++      Common.showToast('담당 반 ' + changed + '건을 반영했습니다. 위의 점검 결과를 확인하세요. (시수는 그대로)', changed ? 'success' : 'info');
+     }
+   }
+ 
+@@ -3822,7 +4020,7 @@
+     3: '교사 명단, 다중 담당과목, 담임·스클 담당을 설정하고 과목별 교사 수(0명 경고·같은 이름 합치기)를 확인합니다.',
+     4: '과목별 총 수요·교사 수·평균 시수와 교사별 예상 기준시수를 확인한 뒤 교사별 5시트 파일(.xlsx/.zip)을 내려받습니다.',
+     5: '교사들이 회신한 기초자료 파일을 일괄 업로드해 반별 O 표시를 통합하고 빠짐·겹침을 검사합니다.',
+-    6: '협의 결과 요약, 빠짐/겹침 여부, 교사별 실제 기준시수(항목 내역)를 검토하고 필요 시 수정합니다.',
++    6: '아래 점검 카드에서 빨간 줄만 고치면 됩니다. ①학급별 33시간 ②수업마다 담당 교사 1명이 모두 ✓이면 다음 단계로 넘어갈 수 있습니다.',
+     7: '모든 학급 33칸 총량 등식(33 × 학급 수)과 빠짐·겹침 0건을 검증한 뒤 기초자료를 확정합니다.',
+     8: '확정된 기초자료와 교사 요구사항을 반영해 17주 고정 기초 시간표를 만듭니다.',
+     9: '생성된 시간표를 교사들에게 공개해 확인·의견을 받은 뒤 기초 시간표를 확정합니다.',
+@@ -4084,38 +4282,18 @@
+     if (!state || !Shared.confirmWorkflowStep) return;
+     if (stepNo === 2 && state.curriculum && state.curriculum.length > 0 && Core.buildAssignmentsFromCurriculumForSchool) {
+       // 2단계(학급·고정 칸·33 배분) 반영/재반영 시 수업배정은 백업 → 삭제 → 재생성(덧붙이기 금지)
+-      var curSem2 = (state.settings && Number(state.settings.activeSemester)) || 1;
+-      var yr2 = (state.settings && state.settings.schoolYear) || '2027';
+-      var prevAssigns2 = Shared.clone(state.assignments || []);
+-      if (!Array.isArray(state.assignmentBackups)) state.assignmentBackups = [];
+-      if (prevAssigns2.length > 0) {
+-        state.assignmentBackups.push({
+-          backedUpAt: new Date().toISOString(),
+-          reason: '2단계 반영/재반영',
+-          items: prevAssigns2
+-        });
++      await regenerateAssignmentsFromCurriculum('2단계 반영/재반영');
++    }
++    if (stepNo === 6 && Core.validateSchoolTotalVolume) {
++      // ⑥에서 빠짐·겹침·33을 다 맞춰야 넘어간다 (예전: ⑥은 그냥 통과하고 ⑦에서 막혀 고칠 곳이 없었음)
++      var vol6 = Core.validateSchoolTotalVolume(state);
++      if (!vol6.ok) {
++        renderAll();
++        var card6 = document.getElementById('step6-review-card');
++        if (card6 && typeof card6.scrollIntoView === 'function') card6.scrollIntoView({ behavior: 'smooth', block: 'start' });
++        Common.showToast('아직 고칠 것이 있습니다. 위 점검 카드의 빨간 줄을 고친 뒤 다시 누르세요: ' + (vol6.causeMessages[0] || ''), 'error');
++        return;
+       }
+-      var regenerated2 = Core.buildAssignmentsFromCurriculumForSchool(
+-        state.curriculum,
+-        curSem2,
+-        state.classes,
+-        state.teachers,
+-        {
+-          schoolYear: yr2,
+-          settings: state.settings,
+-          gradeFixedSlots: (state.settings && state.settings.gradeFixedSlots) || {},
+-          existingAssignments: prevAssigns2
+-        }
+-      );
+-      var otherSem2 = prevAssigns2.filter(function (a) {
+-        return a.semester && Number(a.semester) !== curSem2;
+-      });
+-      var mSave2 = await server.saveMasterData({
+-        classes: state.classes,
+-        assignments: otherSem2.concat(regenerated2),
+-        baseTimetable: []
+-      });
+-      if (mSave2 && mSave2.ok) state = mSave2.data;
+     }
+     if (stepNo === 7 && Core.validateSchoolTotalVolume) {
+       var volCheck = Core.validateSchoolTotalVolume(state);
+@@ -4277,7 +4455,18 @@
+       if (vol.causeMessages.length > 0) {
+         causeEl.classList.remove('hidden');
+         causeEl.innerHTML = '<strong>불일치 원인</strong><ul style="margin:4px 0 0 18px;">' +
+-          vol.causeMessages.map(function (m) { return '<li>' + Common.escapeHtml(m) + '</li>'; }).join('') + '</ul>';
++          vol.causeMessages.map(function (m) { return '<li>' + Common.escapeHtml(m) + '</li>'; }).join('') + '</ul>' +
++          '<button type="button" id="btn-goto-step6" class="btn btn-sm btn-primary" style="margin-top:8px;">⑥ 검토·수정으로 가서 고치기</button>';
++        var go6 = document.getElementById('btn-goto-step6');
++        if (go6) {
++          go6.addEventListener('click', function () {
++            activeWizardStepNo = 6;
++            var st6 = (Shared.ensureWorkflowSteps(state) || []).find(function (x) { return x.stepNo === 6; });
++            wizardReadOnlyStepNo = (st6 && st6.status === 'confirmed') ? 6 : null;
++            renderWorkflowStepper();
++            if (st6 && st6.status === 'confirmed') Common.showToast('⑥단계는 확정 상태입니다. [수정하기]를 누른 뒤 고치세요.', 'info');
++          });
++        }
+       } else {
+         causeEl.classList.add('hidden');
+       }
+--- a/src/staff.html
++++ b/src/staff.html
+@@ -526,14 +526,18 @@
+         </div>
+ 
+         <div id="master-sec-assigns">
+-        <div id="negotiation-summary-box" style="margin-bottom:12px;"></div>
++        <!-- ⑥ 검토·수정: 위쪽 점검 카드 3칸만 보면 되도록 단순화. 아래 표들은 '세부 편집'으로 접어 둠 -->
++        <div id="step6-review-card" class="s6-card"></div>
++        <details id="step6-advanced" class="s6-advanced">
++        <summary>세부 편집 (필요할 때만) · 교사별 담당 반 한꺼번에 지정 · 수업배정 표 · 고정 배정 · 과목별 협의 요약</summary>
++        <div id="negotiation-summary-box" style="margin:10px 0 12px;"></div>
+         <div class="controls-row" style="justify-content:space-between;margin:10px 0 8px;">
+-          <h3 style="font-size:0.95rem;margin:0;">1-2. 교사별 · 학년별 담당 반 지정 × 주당 시수 (기준시수 자동 산출)</h3>
++          <h3 style="font-size:0.95rem;margin:0;">교사별 담당 반 한꺼번에 지정</h3>
+           <button id="btn-save-assigns" type="button" class="btn btn-sm btn-secondary">배정 변경사항 저장</button>
+         </div>
+         <div class="controls-row" style="margin-bottom:8px;">
+-          <span class="muted">교사별로 들어가는 구체적인 반(예: A교사 1~5반, B교사 6~10반)을 체크하고 반당 시수를 입력하세요.</span>
+-          <button id="btn-apply-teacher-grade-hours" class="btn btn-sm btn-success">담당 반·시수 배정에 일괄 반영</button>
++          <span class="muted">반을 체크하면 그 반의 담당 과목 수업이 이 교사로 지정되고, 체크를 풀면 '미배정'으로 돌아갑니다. 시수는 ②단계 편제에서 정해지므로 바뀌지 않습니다.</span>
++          <button id="btn-apply-teacher-grade-hours" class="btn btn-sm btn-success">체크한 담당 반 반영</button>
+         </div>
+         <div id="master-overlap-warning" class="hidden" style="margin-bottom:8px;padding:8px 12px;background:#fef2f2;border:1px solid #dc2626;border-radius:8px;color:#991b1b;font-size:0.85rem;"></div>
+         <div id="master-class-review-box" style="margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid #dfe4ec;border-radius:8px;font-size:0.84rem;"></div>
+@@ -546,7 +550,7 @@
+           </table>
+         </div>
+ 
+-        <h3 style="font-size:0.95rem;margin:10px 0 8px;">2. 과목별 주당 시수 · 2연강 블록 · 필수 배제 조건</h3>
++        <h3 style="font-size:0.95rem;margin:10px 0 8px;">수업배정 표 (2연강 · 배제 시간 등 세부 조건)</h3>
+         <div class="table-wrap" style="margin-bottom:14px;">
+           <table class="timetable">
+             <thead>
+@@ -566,7 +570,7 @@
+           <button id="btn-add-assign" class="btn btn-sm">+ 수업배정 추가</button>
+         </div>
+ 
+-        <h3 style="font-size:0.95rem;margin:10px 0 8px;">3. 필수 고정 배정 (창체 · 동아리 · 스포츠 등)</h3>
++        <h3 style="font-size:0.95rem;margin:10px 0 8px;">고정 배정 (창체 · 동아리 · 스포츠 등)</h3>
+         <div class="table-wrap" style="margin-bottom:14px;">
+           <table class="timetable">
+             <thead>
+@@ -587,6 +591,7 @@
+           <select id="add-l-teacher" class="select"></select>
+           <button id="btn-add-locked" class="btn btn-sm">+ 고정배정 추가</button>
+         </div>
++        </details>
+         </div>
+ 
+         <div id="users-manage-card" class="card" style="margin-top:14px;">
+--- a/src/core.js
++++ b/src/core.js
+@@ -2106,10 +2106,67 @@
+       return a.targetSemesterHours && Number(a.targetSemesterHours) % 17 !== 0;
+     });
+ 
++    // 학기 시수 검증(17 비배수 학기): 학급마다 561인지 보고, 다르면 편제와 비교해 원인을 적는다.
++    // 편제에는 있지만 주간 시간표 밖에서 운영하는 학교자율(기간별) 과목, 주 단위 칸으로 계산되는 창체·스클 고정 칸의
++    // 차이는 '설명된 차이'로 허용한다. (2026-12-10 Claude: 예전에는 원인 문구 없이 확정이 영원히 막혔음)
++    var semIssues = [];
++    if (hasNonDivisibleSem) {
++      var curSemRows = ((state && state.curriculum) || []).filter(function (r) { return Number(r.semester) === sem; });
++      var isFixedRow = function (a) {
++        return a.category === '창체' || a.subject === '창체(고정)' || a.subject === '스포츠클럽' || a.locked === true;
++      };
++      activeClasses.forEach(function (c) {
++        var got = classSlotMap[c.id].semester;
++        var diff = got - 561;
++        if (diff === 0) return;
++        var reps = Object.keys(classSubjectGroups).map(function (k) { return classSubjectGroups[k][0]; })
++          .filter(function (a) { return a.classId === c.id; });
++        var have = {};
++        reps.forEach(function (a) { have[normSubj(a.subject, curSemRows)] = true; });
++        var gRows = curSemRows.filter(function (r) { return Number(r.grade) === Number(c.grade); });
++        var explained = [];
++        var explainedSum = 0;
++        var missing = [];
++        gRows.forEach(function (r) {
++          if (r.category === '창체') return;
++          var hrs = Number(r.semesterHours) || 0;
++          if (have[normSubj(r.subject, curSemRows)]) return;
++          if (r.category === '학교자율' || /기간/.test(String(r.note || ''))) {
++            explained.push('주간 시간표 밖 운영 ' + r.subject + ' ' + hrs + 'h');
++            explainedSum -= hrs;
++          } else {
++            missing.push(r.subject + ' ' + hrs + 'h');
++          }
++        });
++        var crCur = gRows.filter(function (r) { return r.category === '창체'; })
++          .reduce(function (acc, r) { return acc + (Number(r.semesterHours) || 0); }, 0);
++        var crGot = reps.filter(isFixedRow)
++          .reduce(function (acc, a) { return acc + (Number(a.targetSemesterHours) || ((Number(a.weeklyHours) || 0) * 17)); }, 0);
++        if (crCur > 0 && crGot !== crCur) {
++          explained.push('창체·스클 고정 칸 주 단위 ' + crGot + 'h / 편제 ' + crCur + 'h');
++          explainedSum += crGot - crCur;
++        }
++        if (gRows.length > 0 && diff === explainedSum) {
++          explainedDifferences.push({
++            type: '학기 시수',
++            classId: c.id,
++            subject: '',
++            weeklyDiff: 0,
++            semesterDiff: diff,
++            detail: c.id + ' 학기 ' + got + '시간(기준 561): ' + explained.join(', ')
++          });
++        } else {
++          semIssues.push(c.id + '반 학기 시수 ' + got + '시간 (기준 561, ' + (diff > 0 ? '+' : '') + diff + ')' +
++            (missing.length ? ': 편제에 있는데 배정에 없음 ' + missing.join(', ') : '') +
++            (explained.length ? ' / 참고 ' + explained.join(', ') : ''));
++        }
++      });
++    }
++
+     var step1Ok = activeClasses.length > 0 && classIssues.length === 0;
+     var step2Ok = unassignedRows.length === 0 && duplicateRows.length === 0;
+     var step3Ok = (classAssignedWeekly === expectedWeekly) &&
+-      (!hasNonDivisibleSem || classAssignedSemester === expectedSemester) &&
++      semIssues.length === 0 &&
+       duplicateRows.length === 0;
+ 
+     var causeMessages = [];
+@@ -2122,6 +2179,7 @@
+     }
+     duplicateRows.forEach(function (d) { causeMessages.push(d.detail); });
+     classIssues.forEach(function (ci) { causeMessages.push(ci); });
++    semIssues.forEach(function (si) { causeMessages.push(si); });
+ 
+     return {
+       ok: step1Ok && step2Ok && step3Ok,
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -576,3 +576,29 @@
+   color: #991B1B;
+   font-weight: 600;
+ }
++
++/* ⑥ 검토·수정: 점검 3칸 카드 (2026-12-10 Claude 추가) */
++.s6-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 14px 16px; margin-bottom: 14px; }
++.s6-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
++.s6-head h3 { margin: 0; font-size: 1rem; }
++.s6-total { font-size: 0.95rem; padding: 6px 12px; border-radius: 999px; font-weight: 700; }
++.s6-total.ok { background: var(--success-bg); color: var(--success); }
++.s6-total.bad { background: var(--danger-bg); color: var(--danger); }
++.s6-check { border: 1px solid var(--border); border-left: 5px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
++.s6-check.ok { border-left-color: var(--success); }
++.s6-check.bad { border-left-color: var(--danger); background: #FFFBFB; }
++.s6-check-title { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 4px; }
++.s6-mark { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; color: #fff; font-size: 0.8rem; }
++.s6-check.ok .s6-mark { background: var(--success); }
++.s6-check.bad .s6-mark { background: var(--danger); }
++.s6-hint { color: var(--muted); font-size: 0.85rem; margin: 2px 0 8px; }
++.s6-chips { display: flex; flex-wrap: wrap; gap: 6px; }
++.s6-chip { padding: 4px 10px; border-radius: 999px; font-size: 0.84rem; background: var(--success-bg); color: var(--success); font-weight: 600; }
++.s6-chip.bad { background: var(--danger-bg); color: var(--danger); }
++.s6-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
++.s6-table th, .s6-table td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: middle; }
++.s6-table th { color: var(--muted); font-weight: 600; background: #F8FAFD; }
++.s6-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 0.85rem; }
++.s6-advanced { border: 1px dashed var(--border); border-radius: var(--radius); padding: 10px 14px; background: #FBFCFE; }
++.s6-advanced > summary { cursor: pointer; font-weight: 700; color: var(--muted); font-size: 0.9rem; }
++.s6-advanced[open] > summary { margin-bottom: 8px; }
+--- a/test/e2e.spec.js
++++ b/test/e2e.spec.js
+@@ -267,6 +267,8 @@
+ 
+     // 6단계로 이동 (⑥ 검토·수정)
+     await page.click('#btn-wizard-next');
++    await page.waitForSelector('#step6-review-card .s6-check');
++    await page.click('#step6-advanced > summary'); // 세부 편집(접힘)을 펼쳐 기존 표 검증
+     await page.waitForSelector('#master-assignments-body tr');
+     const masterAssignRows = await page.locator('#master-assignments-body tr').count();
+     assert.strictEqual(masterAssignRows, 47, '편제 기반 수업배정 기초자료 47행(1-1:19 + 2-1:14 + 3-1:14)이 렌더링되어야 함');
+@@ -274,12 +276,28 @@
+     await page.waitForSelector('#master-teacher-grade-body tr');
+     const tgRows = await page.locator('#master-teacher-grade-body tr').count();
+     assert.strictEqual(tgRows, 8, '교사별·학년별 시수 매트릭스 8행이 렌더링되어야 함');
+-    await page.locator('input[data-tg-hrs="T01"][data-tg-grade="1"]').fill('5');
++    // (2026-12-10 Claude 수정) ⑥ 점검 카드: undefined/NaN 없음, 담당 반 체크 해제/재체크는 줄 수·학급 합계를 바꾸지 않음
++    const tgText = await page.locator('#master-teacher-grade-body').innerText();
++    assert.ok(!/undefined|NaN/.test(tgText), '교사별 시수 표에 undefined/NaN이 없어야 함');
++    const t01cb = page.locator('#master-teacher-grade-body input[data-tg-cls="T01"]:checked').first();
++    const t01cls = await t01cb.getAttribute('value');
++    await t01cb.uncheck();
+     await page.click('#btn-apply-teacher-grade-hours');
+-    await page.waitForFunction(() => {
+-      const firstHours = document.querySelector('#master-assignments-body tr [data-a-field="weeklyHours"]');
+-      return firstHours && firstHours.value === '5';
+-    });
++    await page.waitForFunction(() => document.getElementById('step6-review-card').innerText.includes('담당 없음'));
++    assert.strictEqual(await page.locator('#master-assignments-body tr').count(), 47, '체크 해제는 줄을 지우지 않고 미배정으로만 바꿔야 함');
++    await page.locator(`#master-teacher-grade-body input[data-tg-cls="T01"][value="${t01cls}"]`).check();
++    await page.click('#btn-apply-teacher-grade-hours');
++    assert.strictEqual(await page.locator('#master-assignments-body tr').count(), 47, '다시 체크해도 줄이 늘지 않아야 함');
++    // 빠짐이 남은 채로는 ⑥을 넘어갈 수 없고, 점검 카드의 선택 상자로 채우면 통과
++    await page.click('#btn-wizard-next');
++    await page.waitForFunction(() => document.body.innerText.includes('아직 고칠 것이 있습니다'));
++    for (let guard = 0; guard < 80; guard++) {
++      const sel = page.locator('#step6-review-card select[data-s6-assign]').first();
++      if (!(await sel.count())) break;
++      const v = await sel.evaluate(e => (e.querySelector('optgroup[label="이 과목 교사"] option') || e.querySelectorAll('option')[1]).value);
++      await sel.selectOption(v);
++    }
++    await page.waitForFunction(() => document.getElementById('step6-review-card').innerText.includes('모두 통과'));
+ 
+     await page.locator('#master-assignments-body tr').first().locator('[data-a-field="excludedSlots"]').fill('월-1');
+     await page.locator('#master-assignments-body tr').first().locator('[data-a-field="excludeReason"]').fill('업무 회의');
+@@ -292,7 +310,9 @@
+ 
+     // 7단계(⑦ 기초자료 확정)는 총량 검증 확인
+     await page.click('#btn-wizard-next');
++    await page.waitForFunction(() => document.getElementById('wizard-stage-title').innerText.includes('7단계'));
+     await page.waitForSelector('#total-volume-card');
++    assert.ok((await page.locator('#total-volume-badge').innerText()).includes('총량 일치'), '⑥에서 모두 고치면 ⑦ 총량 검증이 통과해야 함');
+     await saveStepShot(7);
+ 
+     // ⚙ 관리 -> 설정 -> 더보기 안 공용 빈 양식(.xlsx) & 14개 교과목 확인

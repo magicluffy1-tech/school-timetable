@@ -1,0 +1,9 @@
+{
+  "name": "학교 시간표 (교사·관리자용)",
+  "short_name": "교사시간표",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#1e40af",
+  "icons": []
+}
